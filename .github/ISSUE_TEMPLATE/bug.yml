@@ -1,0 +1,42 @@
+name: Bug report
+description: Something in Frugal doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Type a prompt
+        2. ...
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Frugal (claude plugin list), Claude Code (claude --version) and your OS.
+    validations:
+      required: true
+  - type: dropdown
+    id: features
+    attributes:
+      label: Setup
+      multiple: true
+      options:
+        - TYPESAFE_API_KEY set
+        - Effort judge on
+        - Subagent routing on
+        - Tool output trimming on
+        - Status shown in a status line (ccstatusline, Chatdeck)
+  - type: textarea
+    id: logs
+    attributes:
+      label: Errors and stats
+      description: Output of /frugal stats and any errors, if relevant. Remove prompts and anything private first.
+      render: text
