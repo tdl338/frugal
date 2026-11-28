@@ -1,0 +1,406 @@
+import { expect, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import type { On } from 'claude-code'
+
+
+const typed = (text: string) => ({ text, wait: false, origin: { kind: 'composer' } as const })
+
+const SPAWN = { tool_use_id: 't1', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-opus-5-5', background: false, fork: false } as const
+
+function jevScore(score: number, confidence: number, probabilities: Record<string, number> = {}) {
+  return () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({
+    model: 'jev-1.14.0',
+    answers: { pick: { type: 'score', score, confidence, legend: {}, probabilities } },
+    usage: { input_tokens: 150, output_tokens: 3 },
+  }) } })
+}
+
+function jev(choice: string, p: number) {
+  return () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({
+    model: 'jev-1.14.0',
+    answers: { pick: { type: 'choice', choice, confidence: p, probabilities: { [choice]: p } } },
+    usage: { input_tokens: 120, output_tokens: 3 },
+  }) } })
+}
+
+test('no API key: Explore falls back to haiku, others to sonnet', async ($, on) => {
+  const statuses: string[] = []
+  const seen: (string | undefined)[] = []
+  on('ui.status', (_, e) => { statuses.push(String((e as { text?: string }).text)); return { value: undefined } })
+  on('env.get', () => ({ value: undefined }))
+  on('agent.spawn', (_, e) => { seen.push(e.model); return { model: e.model ?? 'parent', agentId: 'a' } })
+  await $.agent.spawn({ ...SPAWN, subagentType: 'Explore', description: 'd', prompt: 'find x' })
+  await $.agent.spawn({ ...SPAWN, subagentType: 'general-purpose', description: 'd', prompt: 'do y' })
+  expect(seen).toEqual(['haiku', 'sonnet'])
+})
+
+test('Jev picks the subagent model; an explicit model is kept; Plan is left alone', async ($, on) => {
+  const statuses: string[] = []
+  const seen: (string | undefined)[] = []
+  on('ui.status', (_, e) => { statuses.push(String((e as { text?: string }).text)); return { value: undefined } })
+  on('env.get', () => ({ value: 'k' }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('http.fetch', jev('opus', 0.9))
+  on('agent.spawn', (_, e) => { seen.push(e.model); return { model: e.model ?? 'parent', agentId: 'a' } })
+  await $.agent.spawn({ ...SPAWN, subagentType: 'general-purpose', description: 'd', prompt: 'race condition' })
+  await $.agent.spawn({ ...SPAWN, subagentType: 'Explore', description: 'd', prompt: 'x', model: 'sonnet' })
+  await $.agent.spawn({ ...SPAWN, subagentType: 'Plan', description: 'd', prompt: 'p' })
+  expect(seen).toEqual(['opus', 'sonnet', undefined])
+})
+
+test('effort judge: confident verdict is kept, unsure one falls back, "ok" inherits', { options: { builtinStatus: true } }, async ($, on) => {
+  const statuses: string[] = []
+  let reply = jevScore(0.08, 0.95)
+  on('ui.status', (_, e) => { statuses.push(String((e as { text?: string }).text)); return { value: undefined } })
+  on('env.get', () => ({ value: 'k' }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('http.fetch', () => reply())
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await $.prompt.submit(typed('rename foo to bar in utils.ts'))
+  expect(statuses.at(-1)).toBe('effort low (0.08, conf 0.95)')
+  await $.prompt.submit(typed('ok'))
+  expect(statuses.at(-1)).toBe('effort low (0.08, conf 0.95) ↺')
+  reply = jevScore(2.4, 0.3)
+  await $.prompt.submit(typed('why does the cache sometimes return stale data?'))
+  expect(statuses.at(-1)).toBe('effort default [unsure (2.40, conf 0.30)]')
+  reply = jevScore(3.03, 0.96)
+  await $.prompt.submit(typed('solve a hard differential equation'))
+  expect(statuses.at(-1)).toBe('effort xhigh (3.03, conf 0.96)')
+  reply = jevScore(1.53, 0.56)
+  await $.prompt.submit(typed('fix all five'))
+  expect(statuses.at(-1)).toBe('effort high (1.53, conf 0.56)')
+  // Split between neighbours (high 0.30, xhigh 0.44): the higher of the pair; spread wide: still the default.
+  reply = jevScore(2.4, 0.38, { 0: 0.01, 1: 0.17, 2: 0.3, 3: 0.44, 4: 0.08 })
+  await $.prompt.submit(typed('weight based and time based calculators, no doses'))
+  expect(statuses.at(-1)).toBe('effort xhigh (2.40, conf 0.38)')
+  reply = jevScore(2.0, 0.25, { 0: 0.2, 1: 0.2, 2: 0.2, 3: 0.2, 4: 0.2 })
+  await $.prompt.submit(typed('something vague'))
+  expect(statuses.at(-1)).toBe('effort default [unsure (2.00, conf 0.25)]')
+})
+
+test('a team brief Chatdeck types at launch is not judged', { options: { builtinStatus: true } }, async ($, on) => {
+  const statuses: string[] = []
+  let calls = 0
+  on('ui.status', (_, e) => { statuses.push(String((e as { text?: string }).text)); return { value: undefined } })
+  on('env.get', () => ({ value: 'k' }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('http.fetch', () => { calls++; return jevScore(0.1, 0.9)() })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await $.prompt.submit(typed('You are the lead of the team "X" (team id x). Goal: build it.'))
+  expect(calls).toBe(0)
+  expect(statuses.at(-1)).toContain('effort default')
+})
+
+const stat = async ($: { command: { run: (a: never) => Promise<unknown> } }) =>
+  String(((await $.command.run({ command: 'frugal', args: 'stats', origin: { kind: 'composer' } } as never)) as { text?: string }).text)
+
+test('a verdict applies only to the turn of its own prompt', async ($, on) => {
+  on('ui.status', () => ({ value: undefined }))
+  on('command.register', () => ({ value: { command: 'frugal' } }))
+  on('env.get', () => ({ value: 'k' }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('http.fetch', jevScore(4, 0.9))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  await $.prompt.submit(typed('design the sync protocol'))
+  // A notification turn with other text gets nothing.
+  await $.turn.start({ text: '', turnId: 'n1' } as never)
+  await $.turn.complete({ turnId: 'n1', answer: '', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+  const out = await stat($)
+  expect(out).toContain('Prompts sent to Jev: 1')
+  expect(out).toContain("turns whose effort it changed: 0")
+})
+
+test('a hung Jev request times out instead of blocking the prompt', { options: { builtinStatus: true } }, async ($, on) => {
+  const statuses: string[] = []
+  on('ui.status', (_, e) => { statuses.push(String(e.text)); return { value: undefined } })
+  on('env.get', () => ({ value: 'k' }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('http.fetch', () => new Promise(() => {}))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await $.prompt.submit(typed('anything'))
+  expect(statuses.at(-1)).toBe('effort default [timeout]')
+})
+
+test('built-in status is off by default', async ($, on) => {
+  const statuses: (string | undefined)[] = []
+  on('ui.status', (_, e) => { statuses.push(e.text); return { value: undefined } })
+  on('env.get', () => ({ value: 'k' }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('http.fetch', jevScore(0.1, 0.9))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await $.prompt.submit(typed('rename a variable'))
+  expect(statuses.length > 0).toBe(true)
+  expect(statuses.every(x => x === undefined)).toBe(true)
+})
+
+
+// --- helpers for turns and steps -------------------------------------------
+
+const MAIN_MODEL = 'claude-opus-5-5'
+
+/** Records the effort each model request went out with, per loop. */
+function recordSteps(on: On) {
+  const sent: { agentId?: string; effort: unknown }[] = []
+  on('turn.step', async function* (_, e) {
+    sent.push({ agentId: e.agentId, effort: e.effort })
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: null } as never
+  })
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  return sent
+}
+
+type Eng = Engine
+
+async function runTurn($: Eng, turnId: string, text: string, engineEffort: 'low' | 'medium' | 'high' | 'xhigh' | 'max' = 'high') {
+  await $.turn.start({ text, turnId } as never)
+  const s = $.turn.step({ turnId, index: 0, model: MAIN_MODEL, effort: engineEffort, messageCount: 1 })
+  for await (const _ of s) { /* drain */ }
+  await s.result
+  await $.turn.complete({ turnId, answer: '', durationMs: 1, isAborted: false, reason: 'answer' } as never)
+}
+
+const notification = (text: string) => ({ text, wait: false, origin: { kind: 'task-notification' } as const })
+
+function jevAnswers(answers: Record<string, unknown>) {
+  return () => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ model: 'jev-1.14.0', answers, usage: { input_tokens: 100, output_tokens: 3 } }) } })
+}
+
+// --- 1. turns nobody typed ---------------------------------------------------
+
+test('untyped turns: no Jev call, last effort capped at the ceiling', async ($, on) => {
+  let calls = 0
+  let reply = jevScore(0.1, 0.9)
+  on('ui.status', () => ({ value: undefined }))
+  on('command.register', () => ({ value: { command: 'frugal' } }))
+  on('env.get', () => ({ value: 'k' }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('http.fetch', () => { calls++; return reply() })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  const sent = recordSteps(on)
+
+  await $.prompt.submit(typed('rename foo to bar'))
+  await runTurn($, 't1', 'rename foo to bar')
+  // A background task's notification: not judged, runs at the last level (low).
+  await $.prompt.submit(notification('<task-notification>build finished</task-notification>'))
+  await runTurn($, 't2', '<task-notification>build finished</task-notification>')
+  expect(calls).toBe(1)
+  // A hard prompt, then a continuation nobody typed: capped at medium.
+  reply = jevScore(4, 0.9)
+  await $.prompt.submit(typed('design the sync protocol'))
+  await runTurn($, 't3', 'design the sync protocol')
+  await runTurn($, 't4', '')
+  expect(sent.map(s => s.effort)).toEqual(['low', 'low', 'max', 'medium'])
+  expect(await stat($)).toContain('Turns nobody typed, capped at medium: 2')
+})
+
+test('untyped turns: "off" leaves them at the default', { options: { untypedEffort: 'off' } }, async ($, on) => {
+  on('ui.status', () => ({ value: undefined }))
+  on('env.get', () => ({ value: undefined }))
+  const sent = recordSteps(on)
+  await runTurn($, 'c1', '')
+  expect(sent.map(s => s.effort)).toEqual(['high'])
+})
+
+// --- 2. subagent effort ------------------------------------------------------
+
+test('subagent effort: Jev sets model and effort in one call; main turns untouched', async ($, on) => {
+  let calls = 0
+  const models: (string | undefined)[] = []
+  on('ui.status', () => ({ value: undefined }))
+  on('env.get', () => ({ value: 'k' }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('http.fetch', () => {
+    calls++
+    return jevAnswers({
+      pick: { type: 'choice', choice: 'haiku', probabilities: { haiku: 0.9 } },
+      effort: { type: 'score', score: 0.2, confidence: 0.9 },
+    })()
+  })
+  on('agent.spawn', (_, e) => { models.push(e.model); return { model: e.model ?? 'parent', agentId: 'a1' } })
+  const sent = recordSteps(on)
+  await $.agent.spawn({ ...SPAWN, subagentType: 'general-purpose', description: 'd', prompt: 'list the files' })
+  const s = $.turn.step({ turnId: 'x1', index: 0, model: 'haiku', effort: 'high', messageCount: 1, agentId: 'a1' })
+  for await (const _ of s) { /* drain */ }
+  await runTurn($, 'm1', '')
+  expect(calls).toBe(1)
+  expect(models).toEqual(['haiku'])
+  expect(sent[0]).toEqual({ agentId: 'a1', effort: 'low' })
+  expect(await stat($)).toContain('effort set: low: 1')
+})
+
+test('subagent effort: an explicit model still gets an effort; no key: Explore falls back to low', async ($, on) => {
+  let key: string | undefined = 'k'
+  const models: (string | undefined)[] = []
+  let n = 0
+  on('ui.status', () => ({ value: undefined }))
+  on('env.get', () => ({ value: key }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('http.fetch', jevAnswers({ effort: { type: 'score', score: 3, confidence: 0.9 } }))
+  on('agent.spawn', (_, e) => { models.push(e.model); return { model: e.model ?? 'parent', agentId: 'a' + ++n } })
+  const sent = recordSteps(on)
+  await $.agent.spawn({ ...SPAWN, subagentType: 'general-purpose', description: 'd', prompt: 'hard', model: 'opus' })
+  key = undefined
+  await $.agent.spawn({ ...SPAWN, subagentType: 'Explore', description: 'd', prompt: 'find x' })
+  for (const agentId of ['a1', 'a2']) {
+    const s = $.turn.step({ turnId: 'x' + agentId, index: 0, model: 'm', effort: 'high', messageCount: 1, agentId })
+    for await (const _ of s) { /* drain */ }
+  }
+  expect(models).toEqual(['opus', 'haiku'])
+  expect(sent.map(s => s.effort)).toEqual(['xhigh', 'low'])
+})
+
+// --- 3. raising effort after a correction -------------------------------------
+
+test('a correction after a lowered turn raises the next one a level', { options: { builtinStatus: true } }, async ($, on) => {
+  const statuses: string[] = []
+  on('ui.status', (_, e) => { statuses.push(String(e.text)); return { value: undefined } })
+  on('command.register', () => ({ value: { command: 'frugal' } }))
+  on('env.get', () => ({ value: 'k' }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('http.fetch', jevScore(0.1, 0.9)) // Jev keeps saying low
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  const sent = recordSteps(on)
+
+  await $.prompt.submit(typed('fix the failing date test'))
+  await runTurn($, 't1', 'fix the failing date test')
+  await $.prompt.submit(typed("no, that's wrong, it still fails"))
+  expect(statuses.at(-1)).toBe('effort medium ↑ [after correction]')
+  await runTurn($, 't2', "no, that's wrong, it still fails")
+  await $.prompt.submit(typed('still broken'))
+  await runTurn($, 't3', 'still broken')
+  // A non-correction goes back to Jev's verdict.
+  await $.prompt.submit(typed('now rename the helper'))
+  await runTurn($, 't4', 'now rename the helper')
+  expect(sent.map(s => s.effort)).toEqual(['low', 'medium', 'high', 'low'])
+  expect(await stat($)).toContain('Corrections after a lowered turn: 2 (next turn raised: 2)')
+})
+
+test('a correction after a turn frugal did not lower changes nothing', async ($, on) => {
+  on('ui.status', () => ({ value: undefined }))
+  on('command.register', () => ({ value: { command: 'frugal' } }))
+  on('env.get', () => ({ value: 'k' }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('http.fetch', jevScore(2, 0.9)) // high: the engine's own level
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  const sent = recordSteps(on)
+  await $.prompt.submit(typed('debug the flaky upload'))
+  await runTurn($, 't1', 'debug the flaky upload')
+  await $.prompt.submit(typed("that didn't work"))
+  await runTurn($, 't2', "that didn't work")
+  expect(sent.map(s => s.effort)).toEqual(['high', 'high'])
+  expect(await stat($)).toContain('Corrections after a lowered turn: 0')
+})
+
+// --- 7. trimming long tool output ----------------------------------------------
+
+const toolRow = (tool: string, content: unknown, uuid = 'u1') => ({
+  door: 'tool-result' as const,
+  origin: { kind: 'tool' as const, tool },
+  uuid,
+  message: { type: 'user' as const, role: 'user' as const, content: [{ type: 'tool_result', tool_use_id: 'tu1', content }] },
+})
+
+/** The first block of a stored row, as the test reads it. */
+const first = <T>(r: unknown) => (r as { message: { content: T[] } }).message.content[0]!
+
+const bigOutput = Array.from({ length: 3000 }, (_, i) => 'line ' + i + ' of the build log').join('\n')
+
+test('long tool output keeps its start and end; the full text goes to a file', async ($, on) => {
+  const writes: unknown[] = []
+  on('ui.status', () => ({ value: undefined }))
+  on('env.get', (_, e) => ({ value: JSON.stringify(e).includes('USERPROFILE') ? 'C:\\Users\\me' : undefined }))
+  on('session.id', () => ({ value: 's1' }))
+  on('fs.write', (_, e) => { writes.push(e); return { value: undefined } })
+  const r = await $.session.append(toolRow('Bash', bigOutput) as never)
+  const block = first<{ content: string }>(r)
+  expect(block.content.length < 12000).toBe(true)
+  expect(block.content.startsWith('line 0 of the build log\n')).toBe(true)
+  expect(block.content.endsWith('line 2999 of the build log')).toBe(true)
+  expect(block.content).toContain('C:/Users/me/.claude/frugal/output/s1/u1-0.txt')
+  expect(JSON.stringify(writes)).toContain('line 1500 of the build log')
+})
+
+test('trimming: text blocks inside a result, other tools and short output', async ($, on) => {
+  on('ui.status', () => ({ value: undefined }))
+  on('env.get', () => ({ value: 'C:/home' }))
+  on('session.id', () => ({ value: 's1' }))
+  on('fs.write', () => ({ value: undefined }))
+  const mcp = await $.session.append(toolRow('mcp__docs__fetch', [{ type: 'text', text: bigOutput }], 'u2') as never)
+  const inner = first<{ content: { text: string }[] }>(mcp).content[0]!.text
+  expect(inner).toContain('[frugal:')
+  const read = await $.session.append(toolRow('Read', bigOutput, 'u3') as never)
+  expect(first<{ content: string }>(read).content).toBe(bigOutput)
+  const small = await $.session.append(toolRow('Bash', 'ok', 'u4') as never)
+  expect(first<{ content: string }>(small).content).toBe('ok')
+})
+
+test('trimming: a failed write keeps the output whole', async ($, on) => {
+  on('ui.status', () => ({ value: undefined }))
+  on('env.get', () => ({ value: 'C:/home' }))
+  on('session.id', () => ({ value: 's1' }))
+  on('fs.write', () => { throw new Error('disk full') })
+  const r = await $.session.append(toolRow('Bash', bigOutput) as never)
+  expect(first<{ content: string }>(r).content).toBe(bigOutput)
+})
+
+test('status mirror: a JSON file with the status, verdict and stats sits next to the text file', async ($, on) => {
+  const writes: { path: string; text: string }[] = []
+  on('ui.status', () => ({ value: undefined }))
+  on('env.get', (_, e) => ({ value: JSON.stringify(e).includes('USERPROFILE') ? 'C:\\Users\\me' : undefined }))
+  on('session.id', () => ({ value: 's1' }))
+  on('fs.write', (_, e) => {
+    const [path, text] = Object.values(e as Record<string, unknown>).filter((x): x is string => typeof x === 'string')
+    writes.push({ path: path!, text: text ?? '' })
+    return { value: undefined }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await $.prompt.submit(typed('rename a variable'))
+  await new Promise(r => setTimeout(r, 0))
+  const txt = writes.findLast(w => w.path.replace(/\\/g, '/') === 'C:/Users/me/.claude/frugal/status/s1.txt')
+  const json = writes.findLast(w => w.path.replace(/\\/g, '/') === 'C:/Users/me/.claude/frugal/status/s1.json')
+  expect(txt !== undefined).toBe(true)
+  expect(json !== undefined).toBe(true)
+  const f = JSON.parse(json!.text)
+  expect(f.v).toBe(1)
+  expect(f.session).toBe('s1')
+  expect(f.off).toBe(false)
+  expect(f.status).toBe(txt!.text)
+  expect(typeof f.stats.judged).toBe('number')
+  expect(typeof f.jevCostUsd).toBe('number')
+})
+
+test('verdict history: each typed prompt appends its effort and confidence for the chat view', async ($, on) => {
+  const files = new Map<string, string>()
+  const norm = (p: string) => p.replace(/\\/g, '/')
+  on('ui.status', () => ({ value: undefined }))
+  on('env.get', (_, e) => ({ value: JSON.stringify(e).includes('USERPROFILE') ? 'C:/Users/me' : 'k' }))
+  on('session.id', () => ({ value: 's1' }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('http.fetch', jevScore(1.2, 0.83))
+  on('fs.read', (_, e) => {
+    const [path] = Object.values(e as Record<string, unknown>).filter((x): x is string => typeof x === 'string')
+    const v = files.get(norm(path!))
+    if (v === undefined) throw new Error('missing')
+    return { value: v }
+  })
+  on('fs.write', (_, e) => {
+    const [path, text] = Object.values(e as Record<string, unknown>).filter((x): x is string => typeof x === 'string')
+    files.set(norm(path!), text ?? '')
+    return { value: undefined }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await $.prompt.submit(typed('add a cache to the users endpoint'))
+  await new Promise(r => setTimeout(r, 0))
+  await $.prompt.submit(typed('now write tests for it'))
+  await new Promise(r => setTimeout(r, 0))
+  const hist = files.get('C:/Users/me/.claude/frugal/status/s1.verdicts.jsonl')
+  expect(hist !== undefined).toBe(true)
+  const rows = hist!.trim().split('\n').map(l => JSON.parse(l))
+  expect(rows.length).toBe(2)
+  expect(rows[0].text).toBe('add a cache to the users endpoint')
+  expect(rows[0].effort).toBe('medium')
+  expect(rows[0].confidence).toBe(0.83)
+})

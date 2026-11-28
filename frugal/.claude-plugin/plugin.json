@@ -1,0 +1,122 @@
+{
+  "name": "frugal",
+  "version": "0.4.4",
+  "description": "Cuts Claude Code costs: a Jev judge sets effort per prompt and per subagent, routes subagents to cheaper models, caps effort on turns nobody typed and trims huge tool output.",
+  "author": {
+    "name": "tdl338",
+    "url": "https://github.com/tdl338"
+  },
+  "homepage": "https://github.com/tdl338/frugal",
+  "repository": "https://github.com/tdl338/frugal",
+  "license": "MIT",
+  "keywords": [
+    "cost",
+    "effort",
+    "subagents",
+    "routing",
+    "trimming"
+  ],
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "judgeEnabled": {
+      "type": "boolean",
+      "title": "Effort judge",
+      "description": "Ask Jev to set reasoning effort on every prompt",
+      "default": true
+    },
+    "routingEnabled": {
+      "type": "boolean",
+      "title": "Subagent routing",
+      "description": "Pick a model for subagents that don't name one",
+      "default": true
+    },
+    "minProbability": {
+      "type": "number",
+      "title": "Routing: minimum probability",
+      "description": "For subagent routing: below this, Jev's model pick is ignored and the fallback model is used (0-1)",
+      "default": 0.6
+    },
+    "timeoutMs": {
+      "type": "number",
+      "title": "Judge timeout (ms)",
+      "description": "Past this, the turn runs at default settings",
+      "default": 1500
+    },
+    "jevModel": {
+      "type": "string",
+      "title": "Jev model",
+      "description": "TypeSafe model name or alias",
+      "default": "jev-latest"
+    },
+    "exploreModel": {
+      "type": "string",
+      "title": "Explore model",
+      "description": "Fallback model for Explore subagents",
+      "default": "haiku",
+      "options": [
+        "haiku",
+        "sonnet",
+        "opus"
+      ]
+    },
+    "workerModel": {
+      "type": "string",
+      "title": "Worker model",
+      "description": "Fallback model for general-purpose / implementation subagents",
+      "default": "sonnet",
+      "options": [
+        "haiku",
+        "sonnet",
+        "opus"
+      ]
+    },
+    "minScoreConfidence": {
+      "type": "number",
+      "title": "Effort: minimum confidence",
+      "description": "For the effort judge: below this confidence, the turn runs at your default effort (0-1)",
+      "default": 0.5
+    },
+    "builtinStatus": {
+      "type": "boolean",
+      "title": "Built-in status",
+      "description": "Also show frugal's status in Claude Code's own status line (off when an external status line such as ccstatusline shows it)",
+      "default": false
+    },
+    "untypedEffort": {
+      "type": "string",
+      "title": "Untyped turns: effort ceiling",
+      "description": "Turns nobody typed (background task notifications, continuations) run at your last prompt's effort, but no higher than this. 'off' leaves them at the default",
+      "default": "medium",
+      "options": [
+        "off",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "subagentEffort": {
+      "type": "boolean",
+      "title": "Subagent effort",
+      "description": "Ask Jev to set reasoning effort for each subagent too (Explore falls back to low)",
+      "default": true
+    },
+    "escalateOnCorrection": {
+      "type": "boolean",
+      "title": "Raise effort after a correction",
+      "description": "When you reply \"no, that's wrong\" or \"still broken\" to a turn frugal lowered, run the next turn at least one level higher",
+      "default": true
+    },
+    "trimChars": {
+      "type": "number",
+      "title": "Trim tool output over (chars)",
+      "description": "Tool results longer than this keep their start and end; the full text is saved to a file the model can read. 0 turns trimming off",
+      "default": 12000
+    },
+    "trimTools": {
+      "type": "string",
+      "title": "Tools to trim",
+      "description": "Comma-separated tool names; a trailing * matches a prefix (mcp__*)",
+      "default": "Bash,PowerShell,Grep,Glob,REPL,mcp__*"
+    }
+  }
+}

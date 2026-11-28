@@ -1,0 +1,22 @@
+{
+  "name": "frugal",
+  "owner": {
+    "name": "tdl338",
+    "url": "https://github.com/tdl338"
+  },
+  "description": "Frugal: lowers Claude Code token spend with per-turn effort, subagent model routing and tool-output trimming.",
+  "plugins": [
+    {
+      "name": "frugal",
+      "source": "./frugal",
+      "description": "Cuts Claude Code costs: a Jev judge sets effort per prompt and per subagent, routes subagents to cheaper models, caps effort on turns nobody typed and trims huge tool output.",
+      "category": "productivity",
+      "tags": [
+        "cost",
+        "effort",
+        "subagents",
+        "routing"
+      ]
+    }
+  ]
+}
