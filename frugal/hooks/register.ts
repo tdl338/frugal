@@ -138,6 +138,9 @@ let lastTurn: { sent?: Effort; isLowered: boolean } | undefined
 let lastAnswer = ''
 /** The brief Chatdeck types into a team member at launch: its effort was already picked then. */
 const TEAM_BRIEF = /^You are (the lead of the team "|"[^"\n]+", an? [\w-]+ on the team ")/
+/** The note Chatdeck types when it brings a member back into its own conversation (Herdr restarted, or a reload):
+ *  it only says "carry on", so it runs like a turn nobody typed. FYIs held for the member may come first. */
+const RESUME_NOTE = /^(?:\s*<team-fyi>[\s\S]*?<\/team-fyi>\s*)?(?:Herdr restarted and (?:you were|the team was) resumed|Chatdeck restarted you in this same conversation)/
 /** A command or meta prompt was submitted: the next unmatched main turn is its and runs at the default. */
 let isCommandTurnDue = false
 let seq = 0
@@ -345,6 +348,9 @@ export const register: Register = (on, options) => {
       v = { source: 'user', note: 'you asked' }
     } else if (TEAM_BRIEF.test(e.text)) {
       v = { source: 'default', note: 'team brief: effort set at launch' }
+    } else if (RESUME_NOTE.test(e.text)) {
+      const eff = untypedEffort(prev)
+      v = eff ? { effort: eff, source: 'inherited', note: 'resume note' } : { source: 'default', note: 'resume note' }
     } else if (TRIVIAL.test(e.text) && prev.effort && prev.source !== 'default') {
       v = { effort: prev.effort, score: prev.score, confidence: prev.confidence, source: 'inherited' }
     } else {
