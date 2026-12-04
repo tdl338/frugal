@@ -353,7 +353,7 @@ export const register: Register = (on, options) => {
   cfg.untypedEffort = options.untypedEffort === 'off' || isLevel(options.untypedEffort) ? options.untypedEffort : 'medium'
   cfg.escalate = options.escalateOnCorrection !== false
   cfg.trimChars = typeof options.trimChars === 'number' && options.trimChars >= 0 ? options.trimChars : 12000
-  cfg.trimTools = (typeof options.trimTools === 'string' ? options.trimTools : 'Bash,PowerShell,Grep,Glob,REPL,mcp__*')
+  cfg.trimTools = (typeof options.trimTools === 'string' ? options.trimTools : 'Bash,PowerShell,Grep,Glob,REPL,Poll,mcp__*')
     .split(',').map(t => t.trim()).filter(Boolean)
   cfg.topicTokens = typeof options.topicCompactTokens === 'number' && options.topicCompactTokens >= 0 ? options.topicCompactTokens : 100000
   cfg.smartCompact = options.smartCompact !== false

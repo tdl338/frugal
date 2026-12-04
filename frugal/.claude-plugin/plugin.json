@@ -1,6 +1,6 @@
 {
   "name": "frugal",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Cuts Claude Code costs: a Jev judge sets effort per prompt and per subagent, routes subagents to cheaper models, caps effort on turns nobody typed and trims huge tool output.",
   "author": {
     "name": "tdl338",
@@ -117,7 +117,7 @@
       "type": "string",
       "title": "Tools to trim",
       "description": "Comma-separated tool names; a trailing * matches a prefix (mcp__*)",
-      "default": "Bash,PowerShell,Grep,Glob,REPL,mcp__*"
+      "default": "Bash,PowerShell,Grep,Glob,REPL,Poll,mcp__*"
     },
     "topicCompactTokens": {
       "type": "number",
