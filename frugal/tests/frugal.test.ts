@@ -91,6 +91,20 @@ test('a team brief Chatdeck types at launch is not judged', { options: { builtin
   expect(statuses.at(-1)).toContain('effort default')
 })
 
+test('a resume note Chatdeck types runs like an untyped turn, without a Jev call', { options: { builtinStatus: true } }, async ($, on) => {
+  const statuses: string[] = []
+  let calls = 0
+  on('ui.status', (_, e) => { statuses.push(String((e as { text?: string }).text)); return { value: undefined } })
+  on('env.get', () => ({ value: 'k' }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('http.fetch', () => { calls++; return jevScore(4, 0.9)() })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await $.prompt.submit(typed('Herdr restarted and you were resumed in this conversation. Your lead is now t2x. Carry on where you left off.'))
+  await $.prompt.submit(typed('<team-fyi>For your information, no reply needed:\n- from lead: thanks</team-fyi>\n\nHerdr restarted and the team was resumed. You are the lead again.'))
+  expect(calls).toBe(0)
+  expect(statuses.at(-1)).toContain('effort medium')
+})
+
 const stat = async ($: { command: { run: (a: never) => Promise<unknown> } }) =>
   String(((await $.command.run({ command: 'frugal', args: 'stats', origin: { kind: 'composer' } } as never)) as { text?: string }).text)
 
