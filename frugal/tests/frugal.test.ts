@@ -347,6 +347,8 @@ test('trimming: text blocks inside a result, other tools and short output', asyn
   expect(inner).toContain('[frugal:')
   const read = await $.session.append(toolRow('Read', bigOutput, 'u3') as never)
   expect(first<{ content: string }>(read).content).toBe(bigOutput)
+  const poll = await $.session.append(toolRow('Poll', bigOutput, 'u5') as never)
+  expect(first<{ content: string }>(poll).content).toContain('[frugal:')
   const small = await $.session.append(toolRow('Bash', 'ok', 'u4') as never)
   expect(first<{ content: string }>(small).content).toBe('ok')
 })
