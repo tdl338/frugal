@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, SessionMessage } from 'claude-code'
 
 import type { Effort, Stats, Verdict } from '../types'
 
@@ -54,6 +54,7 @@ type JevReply = { answers?: Record<string, JevAnswer>; usage?: { input_tokens?: 
 const cfg = {
   jevModel: 'jev-latest', timeoutMs: 1500, minProbability: 0.6, minScoreConfidence: 0.5, builtinStatus: false,
   untypedEffort: 'medium' as Effort | 'off', escalate: true, trimChars: 12000, trimTools: [] as string[],
+  topicTokens: 100000, smartCompact: true,
 }
 
 const idx = (l: Effort) => LEVELS.indexOf(l)
@@ -250,6 +251,96 @@ function cutMiddle(text: string, path: string) {
   return { text: head + note + tail, cut: cut.length - note.length }
 }
 
+// ---- Compaction: a new topic, and what a summary keeps ----
+
+/** Session text that marks a Chatdeck team member's conversation: nobody watches it to answer a dialog. */
+const TEAM_TEXT = /^\s*(?:<\/?pasted_content[^>]*>\s*)*<(?:team-message|team-fyi|hc )/
+const TOPIC_CRITERIA = {
+  same: 'Continues, follows up or corrects the work the conversation is about.',
+  new: 'Starts a different task that needs little of the conversation so far.',
+}
+
+/** The conversation's current size, from the status line's figures (no API call). */
+async function contextTokens($: EngineInterface): Promise<number> {
+  try { return (await $.session.usage()).context.tokens ?? 0 } catch { return 0 }
+}
+
+const stripTags = (t: string) => t.replace(/<\/?pasted_content[^>]*>/g, '').trim()
+/** A message the person typed (not a tool result, notice, reminder or teammate's message). */
+const personText = (m: SessionMessage) => m.role === 'user' && !(m.toolResults && m.toolResults.length) && m.text.trim() !== ''
+  && !/^\s*<(system-reminder|command-|local-command|task-notification|team-message|team-fyi|hc |bash-)/.test(stripTags(m.text))
+
+/** Files the conversation changed: Edit/Write calls, and edit()/write() inside REPL scripts. */
+function changedFiles(messages: readonly SessionMessage[]): string[] {
+  const out = new Set<string>()
+  for (const m of messages) for (const u of m.toolUses ?? []) {
+    const p = u.input?.['file_path'] ?? u.input?.['notebook_path']
+    if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(u.tool) && typeof p === 'string') out.add(p)
+    const code = typeof u.input?.['code'] === 'string' ? u.input['code'] as string : ''
+    for (const x of code.matchAll(/\b(?:edit|write)\(\s*['"`]([^'"`$]+)['"`]/g)) out.add(x[1]!)
+  }
+  return [...out].slice(0, 80)
+}
+
+/** Links, PRs and branches the conversation names, so a summary keeps them exactly. */
+function references(messages: readonly SessionMessage[]): string[] {
+  const out = new Set<string>()
+  for (const m of messages) {
+    const text = m.text + ' ' + (m.toolUses ?? []).map(u => u.text ?? '').join(' ')
+    for (const x of text.matchAll(/https?:\/\/[^\s)>\]"'`]+/g)) if (x[0].length < 200) out.add(x[0].replace(/[.,;:]+$/, ''))
+  }
+  return [...out].slice(-40)
+}
+
+/**
+ * Before a compaction: saves a handoff file (the person's messages in full, the files changed, the links named and
+ * the last answer) and returns the instructions that tell the summary what to keep, and where that file is.
+ */
+async function compactionBrief($: EngineInterface, messages: readonly SessionMessage[]): Promise<string> {
+  const said = messages.filter(personText).map(m => stripTags(m.text))
+  const files = changedFiles(messages)
+  const refs = references(messages)
+  const lastAnswer = [...messages].reverse().find(m => m.role === 'assistant' && m.text.trim())?.text ?? ''
+  let path = ''
+  const home = await homeDir($)
+  if (home) {
+    path = home + '/.claude/frugal/handoff/' + (await $.session.id()) + '-' + new Date().toISOString().replace(/[:.]/g, '-') + '.md'
+    const body = ['# Before this compaction', '',
+      '## What the person said, in order', '', ...said.map((t, i) => (i + 1) + '. ' + t.replace(/\n/g, '\n   ')), '',
+      '## Files changed', '', ...(files.length ? files.map(f => '- ' + f) : ['- none']), '',
+      '## Links named', '', ...(refs.length ? refs.map(r => '- ' + r) : ['- none']), '',
+      '## Last answer', '', lastAnswer.slice(-6000), ''].join('\n')
+    await $.fs.write(path, body).catch(() => { path = '' })
+  }
+  return [
+    'Frugal\'s notes for this summary:',
+    '- Keep every instruction, preference and constraint the person gave that still applies, in their words where short, and each decision with its reason.',
+    '- Keep what is unfinished, what waits on whom, and what was about to happen next.',
+    '- Keep identifiers exactly: file paths, branch names, PR and issue numbers, URLs, IDs, and commands that worked.',
+    '- Drop tool output, attempts that were superseded, and explanations already acted on.',
+    files.length ? '- Files changed in this conversation: ' + files.join(', ') : '',
+    path ? '- The person\'s messages in full, the files changed and the links named are saved in ' + path + '. End the summary with that path, so a detail can be read back from it instead of asked again.' : '',
+  ].filter(Boolean).join('\n')
+}
+
+/** A new topic in a long conversation: offer to compact before the prompt goes, so the new work starts small. */
+async function offerTopicCompaction($: EngineInterface, tokens: number): Promise<'off' | 'compact' | undefined> {
+  const choice = await $.ui.ask('This looks like a new topic, and the conversation holds ' + Math.round(tokens / 1000) + 'k tokens that every step reads again. Compact it once this reply is done?',
+    { header: 'New topic', options: ['Compact after this reply', 'Leave it', 'Not this session'] }).catch(() => 'Send as is')
+  if (choice === 'Not this session') return 'off'
+  return choice === 'Compact after this reply' ? 'compact' : undefined
+}
+
+/**
+ * Compacts once the first reply on a new topic is done. The engine compacts only between turns: never from a
+ * prompt.submit hook, so not before the prompt goes.
+ */
+async function compactForTopic($: EngineInterface, text: string) {
+  const why = 'The person has just started a new topic: "' + stripTags(text).replace(/\s+/g, ' ').slice(0, 300) + '". Keep that latest exchange in full. Summarize the earlier work briefly (what was done, what is still open, standing preferences); keep detail only where it bears on the new topic.'
+  const r = await $.session.compact({ instructions: why }).catch((err: unknown) => ({ skip: String(err).slice(0, 200) }))
+  if ('skip' in r && r.skip) $.ui.toast("Couldn't compact (" + r.skip + '). Run /compact yourself if you like.')
+}
+
 export const register: Register = (on, options) => {
   const judgeEnabled = options.judgeEnabled !== false
   const routingEnabled = options.routingEnabled !== false
@@ -264,6 +355,14 @@ export const register: Register = (on, options) => {
   cfg.trimChars = typeof options.trimChars === 'number' && options.trimChars >= 0 ? options.trimChars : 12000
   cfg.trimTools = (typeof options.trimTools === 'string' ? options.trimTools : 'Bash,PowerShell,Grep,Glob,REPL,mcp__*')
     .split(',').map(t => t.trim()).filter(Boolean)
+  cfg.topicTokens = typeof options.topicCompactTokens === 'number' && options.topicCompactTokens >= 0 ? options.topicCompactTokens : 100000
+  cfg.smartCompact = options.smartCompact !== false
+  /** Set once the conversation shows it is a Chatdeck team member's: no dialogs there. */
+  let isTeamSession = false
+  /** "Not this session" turns the new-topic question off until the session restarts. */
+  let topicAsk = true
+  /** The prompt of a new topic the person chose to compact for: compacted when its turn completes. */
+  let compactAfter: string | undefined
   const exploreModel = typeof options.exploreModel === 'string' ? options.exploreModel : 'haiku'
   const workerModel = typeof options.workerModel === 'string' ? options.workerModel : 'sonnet'
 
@@ -343,6 +442,13 @@ export const register: Register = (on, options) => {
     // turn at least one level above that one.
     const floor = cfg.escalate && lastTurn?.isLowered && lastTurn.sent && CORRECTION.test(e.text) ? oneUp(lastTurn.sent) : undefined
     if (floor) await update($, stats, s => ({ ...s, corrections: s.corrections + 1 }))
+    if (TEAM_BRIEF.test(e.text) || RESUME_NOTE.test(e.text) || TEAM_TEXT.test(e.text)) isTeamSession = true
+    // A long conversation and a prompt the person typed: the same Jev call also asks whether it starts a new topic.
+    // Not for a prompt a plugin sent.
+    const offerable = topicAsk && !isTeamSession && !e.isMeta && e.origin.kind !== 'plugin'
+    const tokens = cfg.topicTokens > 0 && offerable ? await contextTokens($) : 0
+    const askTopic = cfg.topicTokens > 0 && tokens >= cfg.topicTokens
+    let isNewTopic = false
     let v: Verdict
     if (USER_EFFORT.test(e.text)) {
       v = { source: 'user', note: 'you asked' }
@@ -360,7 +466,9 @@ export const register: Register = (on, options) => {
       const got = await postJev($, state, {
         pick: effortQuestion('This is a request a developer sent to an AI coding assistant. How much reasoning effort should the assistant spend on it? Rate the lowest level that will still get it right.' +
           (lastAnswer ? ' The request may be a reply to the assistant\'s previous message (included): judge the work the reply leads to, in that context.' : '')),
+        ...(askTopic ? { topic: { type: 'choice', instructions: 'A developer is in a long conversation with an AI coding assistant. Does this request continue the current work, or start a different task that needs little of the conversation so far?' + (lastAnswer ? ' The assistant\'s previous message is included.' : ''), criteria: TOPIC_CRITERIA } } : {}),
       })
+      if (askTopic && !('fail' in got)) { const tp = readChoice(got.answers.topic, TOPIC_CRITERIA); isNewTopic = !('fail' in tp) && tp.choice === 'new' }
       const s = 'fail' in got ? got : readScore(got.answers.pick)
       if ('fail' in s) await update($, stats, st => ({ ...st, fallbacks: st.fallbacks + 1 }))
       v = 'fail' in s
@@ -382,8 +490,23 @@ export const register: Register = (on, options) => {
       await update($, verdict, () => v)
       await showStatus($)
     }
+    if (isNewTopic) {
+      const choice = await offerTopicCompaction($, tokens)
+      if (choice === 'off') topicAsk = false
+      // The turn this prompt starts compacts when it completes.
+      if (choice === 'compact') compactAfter = e.text
+    }
     return next(e)
   }).catch(($, e, next) => next(e)) // a judge failure never blocks a prompt
+
+  // Every compaction of the main conversation (/compact, the engine's threshold, a plugin, Chatdeck's watchdog): save a
+  // handoff file first and tell the summary what to keep and where that file is. Instructions already given stay first.
+  on('session.compact', async ($, e, next) => {
+    if (!cfg.smartCompact || e.trigger === 'precompute' || e.agentId !== undefined) return next(e)
+    if (!Array.isArray(e.messages)) return next(e)
+    const brief = await compactionBrief($, e.messages)
+    return next({ ...e, instructions: [e.instructions, brief].filter(Boolean).join('\n\n') })
+  }).catch(($, e, next) => next(e)) // a failed brief never blocks a compaction
 
   // Bind each main-loop turn to the verdict for its own prompt. A turn no
   // prompt claims (a continuation) counts as untyped; a command's runs at the
@@ -450,7 +573,14 @@ export const register: Register = (on, options) => {
         }
       })
     }
-    return next(e)
+    const done = await next(e)
+    // The first reply on a new topic is done: compact now, if the person chose to.
+    if (compactAfter !== undefined && e.agentId === undefined) {
+      const text = compactAfter
+      compactAfter = undefined
+      if (!e.isAborted) await compactForTopic($, text)
+    }
+    return done
   })
 
   // Subagents: pick a model when none was named, and an effort level, in one
