@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+
+- **New topic, smaller context.** When a prompt you type starts a new topic in a conversation of 100,000 tokens or more, frugal asks whether to compact once that reply is done. The topic is judged in the same Jev request as the effort, so it costs no extra call. Setting: `topicCompactTokens` (0 turns it off).
+- **Smarter compaction.** Every compaction of the main conversation first saves a handoff file (your messages in full, the files changed, the links named, the last answer) and tells the summary what to keep and where that file is. Setting: `smartCompact`.
+
 ## 0.4.5
 
 - The note Chatdeck types when it resumes or reloads a team member ("Herdr restarted and you were resumed…") no longer goes to Jev. It only says "carry on", so it runs like a turn nobody typed: at the last prompt's effort, capped by the untyped-turn ceiling. Jev was unsure about 42% of these, which left them at the session's launch effort.

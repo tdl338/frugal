@@ -418,3 +418,88 @@ test('verdict history: each typed prompt appends its effort and confidence for t
   expect(rows[0].effort).toBe('medium')
   expect(rows[0].confidence).toBe(0.83)
 })
+
+// ---- New topic and compaction ----
+
+/** Jev's answer with an effort score and, when asked, a topic choice. */
+function jevTopic(topic: 'same' | 'new', bodies: string[] = []) {
+  return (_: unknown, e: unknown) => {
+    bodies.push(JSON.stringify(e))
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify({
+      model: 'jev-1.14.0',
+      answers: {
+        pick: { type: 'score', score: 1, confidence: 0.9, legend: {}, probabilities: {} },
+        topic: { type: 'choice', choice: topic, confidence: 0.9, probabilities: { [topic]: 0.9 } },
+      },
+      usage: { input_tokens: 150, output_tokens: 3 },
+    }) } }
+  }
+}
+
+/** Answers Frugal's AskUserQuestion dialog with `label`, and counts the dialogs. */
+/** Answers a dialog, if the engine routes one through tool.call: counts the dialogs. */
+function answerAsk(on: On, label: string, asked: string[]) {
+  on('tool.call', (_, e) => {
+    const q = (e.input as { questions: { question: string }[] }).questions[0]!.question
+    asked.push(q)
+    return { result: { questions: (e.input as { questions: unknown[] }).questions, answers: { [q]: label } } } as never
+  })
+}
+
+const usageOf = (tokens: number) => () => ({ value: { startedAt: 0, context: { tokens, window: 1000000 }, rateLimits: [] } })
+
+// The dialog itself ($.ui.ask) and a real compaction are checked in a live session: the test engine has neither.
+test('no topic question in a short conversation, for the same topic, or in a team member', async ($, on) => {
+  const asked: string[] = [], bodies: string[] = []
+  let tokens = 50000
+  let topic: 'same' | 'new' = 'new'
+  on('ui.status', () => ({ value: undefined }))
+  on('env.get', () => ({ value: 'k' }))
+  on('session.id', () => ({ value: 's1' }))
+  on('fs.write', () => ({ value: undefined }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('session.usage', () => usageOf(tokens)())
+  on('http.fetch', (x, e) => jevTopic(topic, bodies)(x, e))
+  answerAsk(on as On, 'Send as is', asked)
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await $.prompt.submit(typed('short conversation, new topic'))
+  expect(bodies.at(-1)).not.toContain('A developer is in a long conversation')
+  tokens = 300000; topic = 'same'
+  await $.prompt.submit(typed('keep going on the same thing'))
+  expect(bodies.at(-1)).toContain('A developer is in a long conversation')
+  topic = 'new'
+  const before = bodies.length
+  await $.prompt.submit(typed('<team-message from="lead">T5 is yours</team-message>'))
+  await $.prompt.submit(typed('a new topic from the person in a team member'))
+  // A team member's session: Jev still judges effort, but is never asked about the topic.
+  expect(bodies.slice(before).some(b => b.includes('A developer is in a long conversation'))).toBe(false)
+  expect(asked.length).toBe(0)
+})
+
+test('every compaction saves a handoff file and tells the summary what to keep', async ($, on) => {
+  const files = new Map<string, string>(), seen: (string | undefined)[] = []
+  on('ui.status', () => ({ value: undefined }))
+  on('env.get', (_, e) => ({ value: JSON.stringify(e).includes('USERPROFILE') ? 'C:/Users/me' : 'k' }))
+  on('session.id', () => ({ value: 's1' }))
+  on('fs.write', (_, e) => {
+    const [path, text] = Object.values(e as Record<string, unknown>).filter((x): x is string => typeof x === 'string')
+    files.set(path!.replace(/\\/g, '/'), text ?? '')
+    return { value: undefined }
+  })
+  on('session.compact', (_, e) => { seen.push(e.instructions); return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] } })
+  // The messages come from core in a real compaction; here the test hands them in.
+  const messages = [
+    { role: 'user', text: 'Use pnpm, never npm. Fix the login bug.', toolUses: [] },
+    { role: 'assistant', text: 'Fixed in https://github.com/me/app/pull/12', toolUses: [{ tool_use_id: 'a', tool: 'Edit', input: { file_path: 'src/login.ts' } }, { tool_use_id: 'b', tool: 'REPL', input: { code: "await edit('src/auth.ts', 'a', 'b')" } }] },
+    { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 'a', text: 'ok' }] },
+  ]
+  await $.session.compact({ instructions: 'Keep: your board task.', messages } as never)
+  expect(seen[0]).toContain('Keep: your board task.')
+  expect(seen[0]).toContain("Frugal's notes for this summary")
+  const handoff = [...files.entries()].find(([p]) => p.includes('/.claude/frugal/handoff/s1-'))
+  expect(handoff).toBeDefined()
+  expect(seen[0]).toContain(handoff![0])
+  expect(seen[0]).toContain('src/login.ts, src/auth.ts')
+  expect(handoff![1]).toContain('Use pnpm, never npm. Fix the login bug.')
+  expect(handoff![1]).toContain('https://github.com/me/app/pull/12')
+})

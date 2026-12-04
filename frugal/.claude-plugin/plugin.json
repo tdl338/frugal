@@ -1,6 +1,6 @@
 {
   "name": "frugal",
-  "version": "0.4.5",
+  "version": "0.5.0",
   "description": "Cuts Claude Code costs: a Jev judge sets effort per prompt and per subagent, routes subagents to cheaper models, caps effort on turns nobody typed and trims huge tool output.",
   "author": {
     "name": "tdl338",
@@ -14,7 +14,8 @@
     "effort",
     "subagents",
     "routing",
-    "trimming"
+    "trimming",
+    "compaction"
   ],
   "types": "./types/index.d.ts",
   "userConfig": {
@@ -117,6 +118,18 @@
       "title": "Tools to trim",
       "description": "Comma-separated tool names; a trailing * matches a prefix (mcp__*)",
       "default": "Bash,PowerShell,Grep,Glob,REPL,mcp__*"
+    },
+    "topicCompactTokens": {
+      "type": "number",
+      "title": "New topic: offer to compact from (tokens)",
+      "description": "When a prompt you type starts a new topic and the conversation holds at least this many tokens, ask whether to compact first. 0 turns it off",
+      "default": 100000
+    },
+    "smartCompact": {
+      "type": "boolean",
+      "title": "Smarter compaction",
+      "description": "Before any compaction, save a handoff file (your messages, files changed, links) and tell the summary what to keep and where that file is",
+      "default": true
     }
   }
 }
