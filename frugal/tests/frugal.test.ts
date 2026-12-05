@@ -478,6 +478,21 @@ test('no topic question in a short conversation, for the same topic, or in a tea
   expect(asked.length).toBe(0)
 })
 
+test('a team member\'s compaction keeps its task, branch and requests', async ($, on) => {
+  const seen: (string | undefined)[] = []
+  on('ui.status', () => ({ value: undefined }))
+  on('env.get', () => ({ value: 'C:/home' }))
+  on('session.id', () => ({ value: 's1' }))
+  on('fs.write', () => ({ value: undefined }))
+  on('session.compact', (_, e) => { seen.push(e.instructions); return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] } })
+  const team = [{ role: 'user', text: '<team-message from="lead">Take T4.</team-message>', toolUses: [] }, { role: 'assistant', text: 'On it.', toolUses: [] }]
+  await $.session.compact({ messages: team } as never)
+  expect(seen[0]).toContain('Chatdeck team member')
+  const plain = [{ role: 'user', text: 'Fix the login bug.', toolUses: [] }, { role: 'assistant', text: 'Done.', toolUses: [] }]
+  await $.session.compact({ messages: plain } as never)
+  expect(seen[1]).not.toContain('Chatdeck team member')
+})
+
 test('every compaction saves a handoff file and tells the summary what to keep', async ($, on) => {
   const files = new Map<string, string>(), seen: (string | undefined)[] = []
   on('ui.status', () => ({ value: undefined }))

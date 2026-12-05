@@ -301,6 +301,8 @@ async function compactionBrief($: EngineInterface, messages: readonly SessionMes
   const files = changedFiles(messages)
   const refs = references(messages)
   const lastAnswer = [...messages].reverse().find(m => m.role === 'assistant' && m.text.trim())?.text ?? ''
+  // A Chatdeck team member: its work comes from teammates' messages and the board, not the person.
+  const isTeam = messages.some(m => m.role === 'user' && TEAM_TEXT.test(m.text))
   let path = ''
   const home = await homeDir($)
   if (home) {
@@ -317,6 +319,7 @@ async function compactionBrief($: EngineInterface, messages: readonly SessionMes
     '- Keep every instruction, preference and constraint the person gave that still applies, in their words where short, and each decision with its reason.',
     '- Keep what is unfinished, what waits on whom, and what was about to happen next.',
     '- Keep identifiers exactly: file paths, branch names, PR and issue numbers, URLs, IDs, and commands that worked.',
+    ...(isTeam ? ['- This is a Chatdeck team member. Keep its board task (id and title), the branch and worktree it works in, the requests it asked or owes (R numbers, with who), what it already reported, and the step it was on. The team rules come back after the summary by themselves: do not repeat them.'] : []),
     '- Drop tool output, attempts that were superseded, and explanations already acted on.',
     files.length ? '- Files changed in this conversation: ' + files.join(', ') : '',
     path ? '- The person\'s messages in full, the files changed and the links named are saved in ' + path + '. End the summary with that path, so a detail can be read back from it instead of asked again.' : '',
