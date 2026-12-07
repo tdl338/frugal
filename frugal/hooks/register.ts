@@ -106,22 +106,37 @@ function readChoice(answer: JevAnswer | undefined, criteria: Record<string, stri
   return { choice, probability }
 }
 
-/** An effort score answer: the expected level 0..4, rounded to the nearest level. */
-function readScore(answer: JevAnswer | undefined): { effort: Effort; score: number; confidence: number } | { fail: string } {
+/** Jev's per-level probabilities ("0".."4") by level name, to 3 places; undefined when it sent none. */
+function splitOf(answer: JevAnswer | undefined): Partial<Record<Effort, number>> | undefined {
+  const probs = answer?.probabilities
+  if (!probs) return undefined
+  const out: Partial<Record<Effort, number>> = {}
+  LEVELS.forEach((level, i) => {
+    const p = Number(probs[String(i)])
+    if (Number.isFinite(p)) out[level] = Math.round(p * 1000) / 1000
+  })
+  return Object.keys(out).length ? out : undefined
+}
+
+type ScoreRead = { effort: Effort; score: number; confidence: number; split?: Partial<Record<Effort, number>>; rule: 'rounded' | 'pair' }
+
+/** An effort score answer: the expected level 0..4, rounded to the nearest level. The split is kept either way. */
+function readScore(answer: JevAnswer | undefined): ScoreRead | { fail: string; split?: Partial<Record<Effort, number>> } {
   const score = answer?.score
   const confidence = answer?.confidence
   if (typeof score !== 'number' || typeof confidence !== 'number') return { fail: 'no answer' }
+  const split = splitOf(answer)
   if (confidence < cfg.minScoreConfidence) {
     // Split between two neighbouring levels ("high or xhigh") is still an answer: when the pair together clears
     // the probability floor, take the higher of the two, so an unsure verdict never lowers past either.
     const p = (i: number) => Number(answer?.probabilities?.[String(i)] ?? 0)
     let best = -1, sum = 0
     for (let i = 0; i < LEVELS.length - 1; i++) if (p(i) + p(i + 1) > sum) { sum = p(i) + p(i + 1); best = i }
-    if (best >= 0 && sum >= cfg.minProbability) return { effort: LEVELS[best + 1]!, score, confidence }
-    return { fail: 'unsure (' + score.toFixed(2) + ', conf ' + confidence.toFixed(2) + ')' }
+    if (best >= 0 && sum >= cfg.minProbability) return { effort: LEVELS[best + 1]!, score, confidence, split, rule: 'pair' }
+    return { fail: 'unsure (' + score.toFixed(2) + ', conf ' + confidence.toFixed(2) + ')', split }
   }
   const index = Math.min(LEVELS.length - 1, Math.max(0, Math.round(score)))
-  return { effort: LEVELS[index]!, score, confidence }
+  return { effort: LEVELS[index]!, score, confidence, split, rule: 'rounded' }
 }
 
 const effortQuestion = (instructions: string) => ({ type: 'score', instructions, criteria: EFFORT_RUBRIC })
@@ -461,7 +476,7 @@ export const register: Register = (on, options) => {
       const eff = untypedEffort(prev)
       v = eff ? { effort: eff, source: 'inherited', note: 'resume note' } : { source: 'default', note: 'resume note' }
     } else if (TRIVIAL.test(e.text) && prev.effort && prev.source !== 'default') {
-      v = { effort: prev.effort, score: prev.score, confidence: prev.confidence, source: 'inherited' }
+      v = { effort: prev.effort, score: prev.score, confidence: prev.confidence, split: prev.split, rule: prev.rule, source: 'inherited' }
     } else {
       // A reply to the assistant ("weight based, no doses", "option 1") means little alone: send what it answers.
       const state: Record<string, unknown> = { request: e.text.slice(0, 8000), previous_effort: prev.effort ?? 'unknown' }
@@ -474,9 +489,10 @@ export const register: Register = (on, options) => {
       if (askTopic && !('fail' in got)) { const tp = readChoice(got.answers.topic, TOPIC_CRITERIA); isNewTopic = !('fail' in tp) && tp.choice === 'new' }
       const s = 'fail' in got ? got : readScore(got.answers.pick)
       if ('fail' in s) await update($, stats, st => ({ ...st, fallbacks: st.fallbacks + 1 }))
+      // Keep Jev's split even when it fell back, so an unsure verdict can be explained later.
       v = 'fail' in s
-        ? { source: 'default', note: s.fail }
-        : { source: 'jev', effort: s.effort, score: s.score, confidence: s.confidence }
+        ? { source: 'default', note: s.fail, ...('split' in s && s.split ? { split: s.split } : {}) }
+        : { source: 'jev', effort: s.effort, score: s.score, confidence: s.confidence, split: s.split, rule: s.rule }
     }
     // The default effort is never lowered, so only a lowered verdict is raised.
     if (floor && v.effort && idx(v.effort) < idx(floor)) {

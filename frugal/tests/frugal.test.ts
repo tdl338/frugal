@@ -421,6 +421,55 @@ test('verdict history: each typed prompt appends its effort and confidence for t
   expect(rows[0].confidence).toBe(0.83)
 })
 
+test('verdict history: each verdict keeps Jev\'s split by level and how it became a level', async ($, on) => {
+  const files = new Map<string, string>()
+  const norm = (p: string) => p.replace(/\\/g, '/')
+  // Found by its ending, so the home folder's form (C:/… or /…) doesn't matter on any platform.
+  const history = () => [...files].find(([k]) => k.endsWith('/.claude/frugal/status/s1.verdicts.jsonl'))?.[1]
+  let reply = jevScore(1.1, 0.9, { 0: 0.02, 1: 0.85, 2: 0.1, 3: 0.02, 4: 0.01 })
+  on('ui.status', () => ({ value: undefined }))
+  on('env.get', (_, e) => ({ value: JSON.stringify(e).includes('USERPROFILE') ? 'C:/Users/me' : 'k' }))
+  on('session.id', () => ({ value: 's1' }))
+  on('clock.sleep', () => new Promise(() => {}))
+  on('http.fetch', () => reply())
+  on('fs.read', (_, e) => {
+    const [path] = Object.values(e as Record<string, unknown>).filter((x): x is string => typeof x === 'string')
+    const v = files.get(norm(path!))
+    if (v === undefined) throw new Error('missing')
+    return { value: v }
+  })
+  on('fs.write', (_, e) => {
+    const [path, text] = Object.values(e as Record<string, unknown>).filter((x): x is string => typeof x === 'string')
+    files.set(norm(path!), text ?? '')
+    return { value: undefined }
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await $.prompt.submit(typed('add a cache to the users endpoint'))
+  await new Promise(r => setTimeout(r, 0))
+  // Unsure, but xhigh and max together clear the floor: the higher of the pair.
+  reply = jevScore(3.16, 0.32, { 0: 0.01, 1: 0.04, 2: 0.13, 3: 0.4, 4: 0.42 })
+  await $.prompt.submit(typed('survey every action that writes state under the impersonated user'))
+  await new Promise(r => setTimeout(r, 0))
+  // Spread wide: falls back, and the split still says why.
+  reply = jevScore(2.0, 0.25, { 0: 0.2, 1: 0.2, 2: 0.2, 3: 0.2, 4: 0.2 })
+  await $.prompt.submit(typed('something vague'))
+  await new Promise(r => setTimeout(r, 0))
+  const hist = history()
+  expect(hist !== undefined).toBe(true)
+  const rows = hist!.trim().split('\n').map(l => JSON.parse(l))
+  expect(rows.length).toBe(3)
+  expect(rows[0].rule).toBe('rounded')
+  expect(rows[0].split).toEqual({ low: 0.02, medium: 0.85, high: 0.1, xhigh: 0.02, max: 0.01 })
+  expect(rows[1].effort).toBe('max')
+  expect(rows[1].rule).toBe('pair')
+  expect(rows[1].split.xhigh).toBe(0.4)
+  expect(rows[1].split.max).toBe(0.42)
+  expect(rows[2].source).toBe('default')
+  expect(rows[2].effort).toBe(undefined)
+  expect(rows[2].rule).toBe(undefined)
+  expect(rows[2].split.medium).toBe(0.2)
+})
+
 // ---- New topic and compaction ----
 
 /** Jev's answer with an effort score and, when asked, a topic choice. */

@@ -1,6 +1,6 @@
 {
   "name": "frugal",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "Cuts Claude Code costs: a Jev judge sets effort per prompt and per subagent, routes subagents to cheaper models, caps effort on turns nobody typed and trims huge tool output.",
   "author": {
     "name": "tdl338",

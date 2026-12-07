@@ -28,7 +28,7 @@ Set `TYPESAFE_API_KEY` in your environment (or in `.claude/settings.json` under 
 ## Use
 - Status shows through ccstatusline: add a Custom Command widget running `node ~/.claude/plugins/marketplaces/frugal/frugal/bin/statusline.mjs` (write out your home folder if your status line tool doesn't expand `~`). To show it in Claude Code's own status line as well, turn on **Built-in status** in `/config`.
 - The status line shows the current verdict, e.g. `frugal: effort low (0.93) · 2 agents routed`.
-- Each typed prompt's verdict (effort, score, confidence, source and the prompt's first 200 characters) is appended to `~/.claude/frugal/status/<session>.verdicts.jsonl`, so a chat view can show each message's effort afterwards. When a session ends its `.json` keeps its stats, marked `ended`, for weekly savings estimates.
+- Each typed prompt's verdict (effort, score, confidence, Jev's probability for each level as `split`, whether the level was `rounded` or the higher of an unsure neighbouring `pair`, source and the prompt's first 200 characters) is appended to `~/.claude/frugal/status/<session>.verdicts.jsonl`, so a chat view can show each message's effort afterwards. When a session ends its `.json` keeps its stats, marked `ended`, for weekly savings estimates.
 - Next to each session's status text, `~/.claude/frugal/status/<session>.json` holds the same status plus the verdict, this session's stats (everything `/frugal stats` shows) and the Jev cost, for status lines that show more. It is rewritten whenever the status changes; when the session ends it keeps only `{ v, session, updatedAt, ended: true }`.
 - `/frugal stats` shows the session's verdicts, Jev cost and output tokens by effort level.
 - `/frugal off` and `/frugal on` pause and resume the mod.

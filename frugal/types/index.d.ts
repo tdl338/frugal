@@ -6,6 +6,11 @@ export type Verdict = {
   /** Jev's expected level, 0 (low) to 4 (max), and its confidence. */
   score?: number
   confidence?: number
+  /** Jev's probability for each level, when it sent them: why an unsure verdict landed where it did. */
+  split?: Partial<Record<Effort, number>>
+  /** How the score became a level. rounded: confident, the nearest level. pair: unsure, the higher of the two
+   *  neighbouring levels that together cleared the probability floor. Absent when the verdict fell back. */
+  rule?: 'rounded' | 'pair'
   /** escalated: raised one level above a lowered turn the person then corrected. */
   source: 'jev' | 'inherited' | 'user' | 'escalated' | 'default'
   note?: string
