@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0
+
+- **Automatic messages skip Jev.** A message Chatdeck sends on its own (a watchdog nudge, `<team-message from="system">`, held FYIs, the resume note) is recognised by its markup, not its wording, and runs at the last prompt's effort under the untyped-turn ceiling with no Jev call. It is logged as `skipped: automatic`, and it leaves the status line's verdict and the "ok" inheritance alone. A teammate's `<team-message>` still goes to Jev.
+- **Richer verdict log.** Each row in `<session>.verdicts.jsonl` gains `cause` (`person`, `member`, `watchdog`, `system`) and, when Jev was called, `jevTokens` and `jevMs` (a timeout or error keeps `jevMs`). That is enough to compare what each verdict cost against what it saved, and to check verdicts against outcomes later.
+
 ## 0.5.3
 
 - **Each verdict keeps Jev's split.** A row in `<session>.verdicts.jsonl` (and the status file's verdict) now carries `split`, Jev's probability for each level, and `rule`: `rounded` for a confident score, or `pair` when Jev was unsure and frugal took the higher of the two neighbouring levels that together cleared the probability floor. Unsure verdicts that fell back keep their split too. Before, a turn judged `max` at confidence 0.32 couldn't be explained afterwards: the split that decided it was thrown away.

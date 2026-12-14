@@ -91,18 +91,99 @@ test('a team brief Chatdeck types at launch is not judged', { options: { builtin
   expect(statuses.at(-1)).toContain('effort default')
 })
 
-test('a resume note Chatdeck types runs like an untyped turn, without a Jev call', { options: { builtinStatus: true } }, async ($, on) => {
+/** An engine with a Jev stub and an in-memory history file; rows() is the verdict log so far. */
+function harness($: Engine, on: On, reply: () => unknown, opts: { sleep?: () => unknown } = {}) {
+  const files = new Map<string, string>()
+  const calls = { jev: 0 }
   const statuses: string[] = []
-  let calls = 0
   on('ui.status', (_, e) => { statuses.push(String((e as { text?: string }).text)); return { value: undefined } })
-  on('env.get', () => ({ value: 'k' }))
-  on('clock.sleep', () => new Promise(() => {}))
-  on('http.fetch', () => { calls++; return jevScore(4, 0.9)() })
+  on('env.get', (_, e) => ({ value: JSON.stringify(e).includes('USERPROFILE') ? '/home/me' : 'k' }))
+  on('session.id', () => ({ value: 's1' }))
+  on('clock.sleep', (opts.sleep ?? (() => new Promise(() => {}))) as never)
+  on('http.fetch', (() => { calls.jev++; return reply() }) as never)
+  on('fs.read', (_, e) => {
+    const [path] = Object.values(e as Record<string, unknown>).filter((x): x is string => typeof x === 'string')
+    const v = files.get(path!)
+    if (v === undefined) throw new Error('missing')
+    return { value: v }
+  })
+  on('fs.write', (_, e) => {
+    const [path, text] = Object.values(e as Record<string, unknown>).filter((x): x is string => typeof x === 'string')
+    files.set(path!, text ?? '')
+    return { value: undefined }
+  })
   on('prompt.submit', (_, e) => ({ text: e.text }))
+  const rows = () => {
+    const h = [...files].find(([k]) => k.endsWith('.verdicts.jsonl'))?.[1]
+    return h ? h.trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>) : []
+  }
+  return { calls, statuses, rows, tick: () => new Promise(r => setTimeout(r, 0)) }
+}
+
+test('a resume note Chatdeck types runs like an untyped turn, without a Jev call', { options: { builtinStatus: true } }, async ($, on) => {
+  const h = harness($, on, jevScore(4, 0.9))
   await $.prompt.submit(typed('Herdr restarted and you were resumed in this conversation. Your lead is now t2x. Carry on where you left off.'))
   await $.prompt.submit(typed('<team-fyi>For your information, no reply needed:\n- from lead: thanks</team-fyi>\n\nHerdr restarted and the team was resumed. You are the lead again.'))
-  expect(calls).toBe(0)
-  expect(statuses.at(-1)).toContain('effort medium')
+  await h.tick()
+  expect(h.calls.jev).toBe(0)
+  expect(h.rows().map(r => [r.cause, r.note, r.effort])).toEqual([['system', 'skipped: automatic', 'medium'], ['system', 'skipped: automatic', 'medium']])
+})
+
+test('automatic team messages skip Jev: watchdog nudge, system message, held FYIs; the log says why', async ($, on) => {
+  const h = harness($, on, jevScore(4, 0.9))
+  const nudge = '<team-message from="watchdog">Still working on T95? Reply with progress or say you are blocked.</team-message>'
+  await $.prompt.submit(typed(nudge))
+  await $.prompt.submit(typed('<pasted_content id="x"><team-message from="watchdog">think hard: no, that\'s wrong, still broken</team-message></pasted_content>'))
+  await $.prompt.submit(typed('<team-message from="system">Held reports: T91 done, T92 done.</team-message>'))
+  await $.prompt.submit(typed('<team-fyi>For your information, no reply needed:\n- from lead: thanks</team-fyi>'))
+  await h.tick()
+  expect(h.calls.jev).toBe(0)
+  const rows = h.rows()
+  expect(rows.map(r => r.cause)).toEqual(['watchdog', 'watchdog', 'system', 'system'])
+  expect(rows.every(r => r.note === 'skipped: automatic' && r.jevMs === undefined && r.jevTokens === undefined)).toBe(true)
+})
+
+test('loose text is not a marker: a person writing "watchdog" or a teammate\'s message still goes to Jev', async ($, on) => {
+  const h = harness($, on, jevScore(3, 0.9))
+  await $.prompt.submit(typed('the watchdog nudge fired again, <team-message from="watchdog"> is what it says'))
+  await $.prompt.submit(typed('<team-message from="frugal-jev">Done with T95, please review the diff</team-message>'))
+  await h.tick()
+  expect(h.calls.jev).toBe(2)
+  expect(h.rows().map(r => [r.cause, r.source, r.effort])).toEqual([['person', 'jev', 'xhigh'], ['member', 'jev', 'xhigh']])
+})
+
+test('verdict log: a Jev verdict carries wake cause, Jev input tokens and latency', async ($, on) => {
+  const h = harness($, on, jevScore(1.2, 0.83))
+  await $.prompt.submit(typed('add a cache to the users endpoint'))
+  await h.tick()
+  const [row] = h.rows()
+  expect(row!.cause).toBe('person')
+  expect(row!.jevTokens).toBe(150)
+  expect(typeof row!.jevMs).toBe('number')
+  expect(row!.jevMs as number).toBeGreaterThanOrEqual(0)
+})
+
+test('abstain path: a Jev timeout, an HTTP error and bad JSON each fall back to the default and are logged', async ($, on) => {
+  let mode: 'timeout' | 'http' | 'json' = 'timeout'
+  const h = harness($, on, () => {
+    if (mode === 'http') return { value: { status: 503, ok: false, headers: {}, text: '' } }
+    if (mode === 'json') return { value: { status: 200, ok: true, headers: {}, text: 'not json' } }
+    return new Promise(() => {})
+  }, { sleep: () => ({ value: undefined }) })
+  await $.prompt.submit(typed('refactor the billing module'))
+  mode = 'http'
+  await $.prompt.submit(typed('now the invoices'))
+  mode = 'json'
+  await $.prompt.submit(typed('and the receipts'))
+  await h.tick()
+  const rows = h.rows()
+  expect(rows.map(r => [r.source, r.note, r.effort, r.cause])).toEqual([
+    ['default', 'timeout', undefined, 'person'],
+    ['default', 'HTTP 503', undefined, 'person'],
+    ['default', 'bad JSON', undefined, 'person'],
+  ])
+  expect(rows.every(r => typeof r.jevMs === 'number')).toBe(true)
+  expect(rows.every(r => r.jevTokens === undefined)).toBe(true)
 })
 
 const stat = async ($: { command: { run: (a: never) => Promise<unknown> } }) =>

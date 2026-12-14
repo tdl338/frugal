@@ -14,6 +14,12 @@ export type Verdict = {
   /** escalated: raised one level above a lowered turn the person then corrected. */
   source: 'jev' | 'inherited' | 'user' | 'escalated' | 'default'
   note?: string
+  /** What woke the turn, from the message's own markers: person (typed), member (a teammate's message), watchdog, system. */
+  cause?: 'person' | 'member' | 'watchdog' | 'system'
+  /** The Jev call that made this verdict: input tokens it reported and wall time in ms. Absent when none was made
+   *  (skipped, inherited, off, no key); ms alone when the call timed out or failed before a reply. */
+  jevTokens?: number
+  jevMs?: number
 }
 
 export type Stats = {
