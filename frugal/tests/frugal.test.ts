@@ -134,12 +134,14 @@ test('automatic team messages skip Jev: watchdog nudge, system message, held FYI
   const nudge = '<team-message from="watchdog">Still working on T95? Reply with progress or say you are blocked.</team-message>'
   await $.prompt.submit(typed(nudge))
   await $.prompt.submit(typed('<pasted_content id="x"><team-message from="watchdog">think hard: no, that\'s wrong, still broken</team-message></pasted_content>'))
-  await $.prompt.submit(typed('<team-message from="system">Held reports: T91 done, T92 done.</team-message>'))
+  await $.prompt.submit(typed('You were stopped and are resumed now, in your own conversation and your own worktree (/w). Look at "team task show".'))
+  await $.prompt.submit(typed('Chatdeck restarted you in this same conversation to pick up updated plugins. Nothing else changed: carry on where you left off.'))
+  await $.prompt.submit(typed('Your usage limit has reset. Carry on where you left off.'))
   await $.prompt.submit(typed('<team-fyi>For your information, no reply needed:\n- from lead: thanks</team-fyi>'))
   await h.tick()
   expect(h.calls.jev).toBe(0)
   const rows = h.rows()
-  expect(rows.map(r => r.cause)).toEqual(['watchdog', 'watchdog', 'system', 'system'])
+  expect(rows.map(r => r.cause)).toEqual(['watchdog', 'watchdog', 'system', 'system', 'system', 'system'])
   expect(rows.every(r => r.note === 'skipped: automatic' && r.jevMs === undefined && r.jevTokens === undefined)).toBe(true)
 })
 
@@ -147,9 +149,11 @@ test('loose text is not a marker: a person writing "watchdog" or a teammate\'s m
   const h = harness($, on, jevScore(3, 0.9))
   await $.prompt.submit(typed('the watchdog nudge fired again, <team-message from="watchdog"> is what it says'))
   await $.prompt.submit(typed('<team-message from="frugal-jev">Done with T95, please review the diff</team-message>'))
+  // A held-report batch is members' own reports joined: the lead must judge it.
+  await $.prompt.submit(typed('<team-message from="a">T1 done</team-message>\n<team-message from="b">T2 done</team-message>'))
   await h.tick()
-  expect(h.calls.jev).toBe(2)
-  expect(h.rows().map(r => [r.cause, r.source, r.effort])).toEqual([['person', 'jev', 'xhigh'], ['member', 'jev', 'xhigh']])
+  expect(h.calls.jev).toBe(3)
+  expect(h.rows().map(r => [r.cause, r.source, r.effort])).toEqual([['person', 'jev', 'xhigh'], ['member', 'jev', 'xhigh'], ['member', 'jev', 'xhigh']])
 })
 
 test('verdict log: a Jev verdict carries wake cause, Jev input tokens and latency', async ($, on) => {

@@ -161,17 +161,18 @@ let lastAnswer = ''
 const TEAM_BRIEF = /^You are (the lead of the team "|"[^"\n]+", an? [\w-]+ on the team ")/
 /** The note Chatdeck types when it brings a member back into its own conversation (Herdr restarted, or a reload):
  *  it only says "carry on", so it runs like a turn nobody typed. FYIs held for the member may come first. */
-const RESUME_NOTE = /^(?:\s*<team-fyi>[\s\S]*?<\/team-fyi>\s*)?(?:Herdr restarted and (?:you were|the team was) resumed|Chatdeck restarted you in this same conversation)/
+const RESUME_NOTE = /^(?:\s*<team-fyi>[\s\S]*?<\/team-fyi>\s*)?(?:You were stopped and are resumed now|Herdr restarted|Chatdeck restarted|Your usage limit has reset)/
 /**
  * Why the turn is waking, read from the structured markers Chatdeck puts on what it types, never from loose text:
  * person (typed), member (a teammate's <team-message>), watchdog (<team-message from="watchdog">), system (the resume
- * note, a message from the system, or held FYIs that carry no message of their own).
+ * note, the restart and usage-reset notes, or held FYIs that carry no message of their own). A held-report batch is
+ * members' own messages, so it stays 'member' and goes to Jev.
  */
 export function wakeCause(text: string): NonNullable<Verdict['cause']> {
   const t = text.replace(/^\s*(?:<\/?pasted_content[^>]*>\s*)*/, '')
   if (RESUME_NOTE.test(t)) return 'system'
   const from = /^<team-message\b[^>]*?\bfrom="([^"]*)"/.exec(t)?.[1]
-  if (from !== undefined) return from === 'watchdog' ? 'watchdog' : from === 'system' || from === 'chatdeck' ? 'system' : 'member'
+  if (from !== undefined) return from === 'watchdog' ? 'watchdog' : 'member'
   if (/^<team-fyi>[\s\S]*<\/team-fyi>\s*$/.test(t)) return 'system'
   return 'person'
 }
