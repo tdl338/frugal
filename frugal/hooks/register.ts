@@ -62,15 +62,20 @@ const lower = (a: Effort, b: Effort) => (idx(a) <= idx(b) ? a : b)
 const oneUp = (l: Effort) => LEVELS[Math.min(LEVELS.length - 1, idx(l) + 1)]!
 const isLevel = (x: unknown): x is Effort => typeof x === 'string' && (LEVELS as readonly string[]).includes(x)
 
+/** A Jev call's result. tokens and ms (input tokens it reported, wall time) are there once a request went out. */
+type JevCall = { answers: Record<string, JevAnswer>; tokens: number; ms: number } | { fail: string; tokens?: number; ms?: number }
+
 /** Sends Jev one request holding the named questions; the answers, or why there are none. */
 async function postJev(
   $: EngineInterface,
   state: unknown,
   questions: Record<string, Record<string, unknown>>,
-): Promise<{ answers: Record<string, JevAnswer> } | { fail: string }> {
+): Promise<JevCall> {
   const key = await $.env.get('TYPESAFE_API_KEY')
   if (!key) return { fail: 'no TYPESAFE_API_KEY' }
   await update($, stats, s => ({ ...s, judged: s.judged + 1 }))
+  const started = Date.now()
+  const ms = () => Date.now() - started
   const call = $.http.fetch(JEV_URL, {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
@@ -86,15 +91,15 @@ async function postJev(
   const res = await Promise.race([call, timer]).catch((err: unknown) => ({ err: String(err) }))
   if (res === 'timeout') {
     await update($, stats, s => ({ ...s, timeouts: s.timeouts + 1 }))
-    return { fail: 'timeout' }
+    return { fail: 'timeout', ms: ms() }
   }
-  if ('err' in res) return { fail: 'network error: ' + res.err.slice(0, 160) }
-  if (!res.ok) return { fail: 'HTTP ' + res.status }
+  if ('err' in res) return { fail: 'network error: ' + res.err.slice(0, 160), ms: ms() }
+  if (!res.ok) return { fail: 'HTTP ' + res.status, ms: ms() }
   let body: JevReply
-  try { body = JSON.parse(res.text) as JevReply } catch { return { fail: 'bad JSON' } }
+  try { body = JSON.parse(res.text) as JevReply } catch { return { fail: 'bad JSON', ms: ms() } }
   const used = body.usage?.input_tokens ?? 0
   await update($, stats, s => ({ ...s, jevInputTokens: s.jevInputTokens + used }))
-  return body.answers ? { answers: body.answers } : { fail: 'no answer' }
+  return body.answers ? { answers: body.answers, tokens: used, ms: ms() } : { fail: 'no answer', tokens: used, ms: ms() }
 }
 
 /** A choice answer: the option, if its probability clears the floor. */
@@ -156,7 +161,24 @@ let lastAnswer = ''
 const TEAM_BRIEF = /^You are (the lead of the team "|"[^"\n]+", an? [\w-]+ on the team ")/
 /** The note Chatdeck types when it brings a member back into its own conversation (Herdr restarted, or a reload):
  *  it only says "carry on", so it runs like a turn nobody typed. FYIs held for the member may come first. */
-const RESUME_NOTE = /^(?:\s*<team-fyi>[\s\S]*?<\/team-fyi>\s*)?(?:Herdr restarted and (?:you were|the team was) resumed|Chatdeck restarted you in this same conversation)/
+const RESUME_NOTE = /^(?:\s*<team-fyi>[\s\S]*?<\/team-fyi>\s*)?(?:You were stopped and are resumed now|Herdr restarted|Chatdeck restarted|Your usage limit has reset|Your last turn ended on an API error)/
+/**
+ * Why the turn is waking, read from the structured markers Chatdeck puts on what it types, never from loose text:
+ * person (typed), member (a teammate's <team-message>), watchdog (<team-message from="watchdog">), system (the resume
+ * note, the restart and usage-reset notes, or held FYIs that carry no message of their own). A held-report batch is
+ * members' own messages, so it stays 'member' and goes to Jev.
+ */
+export function wakeCause(text: string): NonNullable<Verdict['cause']> {
+  const t = text.replace(/^\s*(?:<\/?pasted_content[^>]*>\s*)*/, '')
+  if (RESUME_NOTE.test(t)) return 'system'
+  const from = /^<team-message\b[^>]*?\bfrom="([^"]*)"/.exec(t)?.[1]
+  if (from !== undefined) return from === 'watchdog' ? 'watchdog' : 'member'
+  if (/^<team-fyi>[\s\S]*<\/team-fyi>\s*$/.test(t)) return 'system'
+  return 'person'
+}
+/** Nothing a person or a teammate wrote: no effort to judge. */
+const isAutomaticCause = (c: Verdict['cause']) => c === 'watchdog' || c === 'system'
+
 /** A command or meta prompt was submitted: the next unmatched main turn is its and runs at the default. */
 let isCommandTurnDue = false
 let seq = 0
@@ -217,6 +239,12 @@ async function recordVerdict($: EngineInterface, text: string, v: Verdict) {
   const line = JSON.stringify({ t: new Date().toISOString(), text: text.slice(0, 200), ...v }) + '\n'
   const before = await $.fs.read(path).catch(() => '')
   await $.fs.write(path, (typeof before === 'string' ? before : '') + line)
+}
+
+/** A message nobody typed: the last prompt's effort under the untyped-turn ceiling, and no Jev call. */
+function skippedVerdict(prev: Verdict): Verdict {
+  const eff = untypedEffort(prev)
+  return eff ? { effort: eff, source: 'inherited', note: 'skipped: automatic' } : { source: 'default', note: 'skipped: automatic' }
 }
 
 function setStatus($: EngineInterface, text: string, detail: { off: boolean; verdict: Verdict; stats: Stats }) {
@@ -444,9 +472,11 @@ export const register: Register = (on, options) => {
       // typed prompt's verdict.
       pending.set(e.text, { seq: mine, effort: untypedEffort(prev), isUntyped: true })
       capped(pending, 10)
+      void recordVerdict($, e.text, { ...skippedVerdict(prev), cause: 'system' }).catch(() => {})
       return next(e)
     }
     if (e.command) isCommandTurnDue = true
+    const cause = e.command ? 'person' : wakeCause(e.text)
     const off = !judgeEnabled || !!e.command || (await read($, isOff))
     if (off) {
       // A typed prompt still claims its turn, so it isn't taken for an untyped one.
@@ -458,7 +488,7 @@ export const register: Register = (on, options) => {
     }
     // A correction right after a turn frugal lowered: count it, and run this
     // turn at least one level above that one.
-    const floor = cfg.escalate && lastTurn?.isLowered && lastTurn.sent && CORRECTION.test(e.text) ? oneUp(lastTurn.sent) : undefined
+    const floor = cfg.escalate && !isAutomaticCause(cause) && lastTurn?.isLowered && lastTurn.sent && CORRECTION.test(e.text) ? oneUp(lastTurn.sent) : undefined
     if (floor) await update($, stats, s => ({ ...s, corrections: s.corrections + 1 }))
     if (TEAM_BRIEF.test(e.text) || RESUME_NOTE.test(e.text) || TEAM_TEXT.test(e.text)) isTeamSession = true
     // A long conversation and a prompt the person typed: the same Jev call also asks whether it starts a new topic.
@@ -468,13 +498,14 @@ export const register: Register = (on, options) => {
     const askTopic = cfg.topicTokens > 0 && tokens >= cfg.topicTokens
     let isNewTopic = false
     let v: Verdict
-    if (USER_EFFORT.test(e.text)) {
+    let call: Pick<Verdict, 'jevTokens' | 'jevMs'> = {}
+    // An automatic message carries nothing to judge: no Jev call, even if its text mentions an effort or a correction.
+    if (isAutomaticCause(cause)) {
+      v = skippedVerdict(prev)
+    } else if (USER_EFFORT.test(e.text)) {
       v = { source: 'user', note: 'you asked' }
     } else if (TEAM_BRIEF.test(e.text)) {
       v = { source: 'default', note: 'team brief: effort set at launch' }
-    } else if (RESUME_NOTE.test(e.text)) {
-      const eff = untypedEffort(prev)
-      v = eff ? { effort: eff, source: 'inherited', note: 'resume note' } : { source: 'default', note: 'resume note' }
     } else if (TRIVIAL.test(e.text) && prev.effort && prev.source !== 'default') {
       v = { effort: prev.effort, score: prev.score, confidence: prev.confidence, split: prev.split, rule: prev.rule, source: 'inherited' }
     } else {
@@ -486,6 +517,8 @@ export const register: Register = (on, options) => {
           (lastAnswer ? ' The request may be a reply to the assistant\'s previous message (included): judge the work the reply leads to, in that context.' : '')),
         ...(askTopic ? { topic: { type: 'choice', instructions: 'A developer is in a long conversation with an AI coding assistant. Does this request continue the current work, or start a different task that needs little of the conversation so far?' + (lastAnswer ? ' The assistant\'s previous message is included.' : ''), criteria: TOPIC_CRITERIA } } : {}),
       })
+      if (got.tokens !== undefined) call.jevTokens = got.tokens
+      if (got.ms !== undefined) call.jevMs = got.ms
       if (askTopic && !('fail' in got)) { const tp = readChoice(got.answers.topic, TOPIC_CRITERIA); isNewTopic = !('fail' in tp) && tp.choice === 'new' }
       const s = 'fail' in got ? got : readScore(got.answers.pick)
       if ('fail' in s) await update($, stats, st => ({ ...st, fallbacks: st.fallbacks + 1 }))
@@ -499,13 +532,15 @@ export const register: Register = (on, options) => {
       v = { source: 'escalated', effort: floor, note: 'after correction' }
       await update($, stats, s => ({ ...s, escalations: s.escalations + 1 }))
     }
+    v = { ...v, cause, ...call }
     // Each prompt's verdict waits for its own turn, so verdicts can't swap.
     pending.set(e.text, { seq: mine, effort: v.effort })
     void recordVerdict($, e.text, v).catch(() => {}) // the per-message history; a failed write never affects the session
     capped(pending, 10)
     // The status line shows the newest prompt's verdict: a slower, older
     // judgement finishing late doesn't overwrite it.
-    if (mine === seq) {
+    // An automatic message leaves the status on the last real verdict, so the next "ok" doesn't inherit its cap.
+    if (mine === seq && !isAutomaticCause(cause)) {
       await update($, verdict, () => v)
       await showStatus($)
     }

@@ -91,18 +91,104 @@ test('a team brief Chatdeck types at launch is not judged', { options: { builtin
   expect(statuses.at(-1)).toContain('effort default')
 })
 
-test('a resume note Chatdeck types runs like an untyped turn, without a Jev call', { options: { builtinStatus: true } }, async ($, on) => {
+/** An engine with a Jev stub and an in-memory history file; rows() is the verdict log so far. */
+function harness($: Engine, on: On, reply: () => unknown, opts: { sleep?: () => unknown } = {}) {
+  const files = new Map<string, string>()
+  const calls = { jev: 0 }
   const statuses: string[] = []
-  let calls = 0
   on('ui.status', (_, e) => { statuses.push(String((e as { text?: string }).text)); return { value: undefined } })
-  on('env.get', () => ({ value: 'k' }))
-  on('clock.sleep', () => new Promise(() => {}))
-  on('http.fetch', () => { calls++; return jevScore(4, 0.9)() })
+  on('env.get', (_, e) => ({ value: JSON.stringify(e).includes('USERPROFILE') ? '/home/me' : 'k' }))
+  on('session.id', () => ({ value: 's1' }))
+  on('clock.sleep', (opts.sleep ?? (() => new Promise(() => {}))) as never)
+  on('http.fetch', (() => { calls.jev++; return reply() }) as never)
+  on('fs.read', (_, e) => {
+    const [path] = Object.values(e as Record<string, unknown>).filter((x): x is string => typeof x === 'string')
+    const v = files.get(path!)
+    if (v === undefined) throw new Error('missing')
+    return { value: v }
+  })
+  on('fs.write', (_, e) => {
+    const [path, text] = Object.values(e as Record<string, unknown>).filter((x): x is string => typeof x === 'string')
+    files.set(path!, text ?? '')
+    return { value: undefined }
+  })
   on('prompt.submit', (_, e) => ({ text: e.text }))
+  const rows = () => {
+    const h = [...files].find(([k]) => k.endsWith('.verdicts.jsonl'))?.[1]
+    return h ? h.trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>) : []
+  }
+  return { calls, statuses, rows, tick: () => new Promise(r => setTimeout(r, 0)) }
+}
+
+test('a resume note Chatdeck types runs like an untyped turn, without a Jev call', { options: { builtinStatus: true } }, async ($, on) => {
+  const h = harness($, on, jevScore(4, 0.9))
   await $.prompt.submit(typed('Herdr restarted and you were resumed in this conversation. Your lead is now t2x. Carry on where you left off.'))
   await $.prompt.submit(typed('<team-fyi>For your information, no reply needed:\n- from lead: thanks</team-fyi>\n\nHerdr restarted and the team was resumed. You are the lead again.'))
-  expect(calls).toBe(0)
-  expect(statuses.at(-1)).toContain('effort medium')
+  await h.tick()
+  expect(h.calls.jev).toBe(0)
+  expect(h.rows().map(r => [r.cause, r.note, r.effort])).toEqual([['system', 'skipped: automatic', 'medium'], ['system', 'skipped: automatic', 'medium']])
+})
+
+test('automatic team messages skip Jev: watchdog nudge, system message, held FYIs; the log says why', async ($, on) => {
+  const h = harness($, on, jevScore(4, 0.9))
+  const nudge = '<team-message from="watchdog">Still working on T95? Reply with progress or say you are blocked.</team-message>'
+  await $.prompt.submit(typed(nudge))
+  await $.prompt.submit(typed('<pasted_content id="x"><team-message from="watchdog">think hard: no, that\'s wrong, still broken</team-message></pasted_content>'))
+  await $.prompt.submit(typed('You were stopped and are resumed now, in your own conversation and your own worktree (/w). Look at "team task show".'))
+  await $.prompt.submit(typed('Chatdeck restarted you in this same conversation to pick up updated plugins. Nothing else changed: carry on where you left off.'))
+  await $.prompt.submit(typed('Your usage limit has reset. Carry on where you left off.'))
+  await $.prompt.submit(typed('Your last turn ended on an API error. Carry on where you left off.'))
+  await $.prompt.submit(typed('<team-fyi>For your information, no reply needed:\n- from lead: thanks</team-fyi>'))
+  await h.tick()
+  expect(h.calls.jev).toBe(0)
+  const rows = h.rows()
+  expect(rows.map(r => r.cause)).toEqual(['watchdog', 'watchdog', 'system', 'system', 'system', 'system', 'system'])
+  expect(rows.every(r => r.note === 'skipped: automatic' && r.jevMs === undefined && r.jevTokens === undefined)).toBe(true)
+})
+
+test('loose text is not a marker: a person writing "watchdog" or a teammate\'s message still goes to Jev', async ($, on) => {
+  const h = harness($, on, jevScore(3, 0.9))
+  await $.prompt.submit(typed('the watchdog nudge fired again, <team-message from="watchdog"> is what it says'))
+  await $.prompt.submit(typed('<team-message from="frugal-jev">Done with T95, please review the diff</team-message>'))
+  // A held-report batch is members' own reports joined: the lead must judge it.
+  await $.prompt.submit(typed('<team-message from="a">T1 done</team-message>\n<team-message from="b">T2 done</team-message>'))
+  await h.tick()
+  expect(h.calls.jev).toBe(3)
+  expect(h.rows().map(r => [r.cause, r.source, r.effort])).toEqual([['person', 'jev', 'xhigh'], ['member', 'jev', 'xhigh'], ['member', 'jev', 'xhigh']])
+})
+
+test('verdict log: a Jev verdict carries wake cause, Jev input tokens and latency', async ($, on) => {
+  const h = harness($, on, jevScore(1.2, 0.83))
+  await $.prompt.submit(typed('add a cache to the users endpoint'))
+  await h.tick()
+  const [row] = h.rows()
+  expect(row!.cause).toBe('person')
+  expect(row!.jevTokens).toBe(150)
+  expect(typeof row!.jevMs).toBe('number')
+  expect(row!.jevMs as number).toBeGreaterThanOrEqual(0)
+})
+
+test('abstain path: a Jev timeout, an HTTP error and bad JSON each fall back to the default and are logged', async ($, on) => {
+  let mode: 'timeout' | 'http' | 'json' = 'timeout'
+  const h = harness($, on, () => {
+    if (mode === 'http') return { value: { status: 503, ok: false, headers: {}, text: '' } }
+    if (mode === 'json') return { value: { status: 200, ok: true, headers: {}, text: 'not json' } }
+    return new Promise(() => {})
+  }, { sleep: () => ({ value: undefined }) })
+  await $.prompt.submit(typed('refactor the billing module'))
+  mode = 'http'
+  await $.prompt.submit(typed('now the invoices'))
+  mode = 'json'
+  await $.prompt.submit(typed('and the receipts'))
+  await h.tick()
+  const rows = h.rows()
+  expect(rows.map(r => [r.source, r.note, r.effort, r.cause])).toEqual([
+    ['default', 'timeout', undefined, 'person'],
+    ['default', 'HTTP 503', undefined, 'person'],
+    ['default', 'bad JSON', undefined, 'person'],
+  ])
+  expect(rows.every(r => typeof r.jevMs === 'number')).toBe(true)
+  expect(rows.every(r => r.jevTokens === undefined)).toBe(true)
 })
 
 const stat = async ($: { command: { run: (a: never) => Promise<unknown> } }) =>
@@ -568,4 +654,60 @@ test('every compaction saves a handoff file and tells the summary what to keep',
   expect(seen[0]).toContain('src/login.ts, src/auth.ts')
   expect(handoff![1]).toContain('Use pnpm, never npm. Fix the login bug.')
   expect(handoff![1]).toContain('https://github.com/me/app/pull/12')
+})
+
+// ---- Calibration report (bin/calibrate.mjs): offline, read-only ----
+
+import { memberOf, taskSpans, joinVerdicts, splitByDate, rate, judge, report } from '../bin/calibrate-core.mjs'
+
+const H = (t: string, by: string, what: string) => ({ t, by, what })
+const BOARD = [
+  { id: 'T1', history: [H('2026-12-01T10:00:00Z', 'lead', 'added'), H('2026-12-01T10:05:00Z', 'ann', 'taken'), H('2026-12-01T11:00:00Z', 'ann', 'done: ok')] },
+  // done, then taken again: sent back
+  { id: 'T2', history: [H('2026-12-02T10:05:00Z', 'ann', 'taken'), H('2026-12-02T11:00:00Z', 'ann', 'done: first try'), H('2026-12-02T12:00:00Z', 'lead', 'moved to doing'), H('2026-12-02T12:05:00Z', 'ann', 'taken'), H('2026-12-02T13:00:00Z', 'ann', 'done: second try')] },
+  // marked installed by mistake: reworked
+  { id: 'T3', history: [H('2026-12-03T10:05:00Z', 'bob', 'taken'), H('2026-12-03T11:00:00Z', 'bob', 'done: x'), H('2026-12-03T12:00:00Z', 'lead', 'was marked installed by mistake: removed again')] },
+  { id: 'T4', history: [H('2026-12-04T10:05:00Z', 'bob', 'taken')] },
+]
+const brief = (name: string) => ({ t: '2026-12-01T09:00:00Z', text: `You are "${name}", an implementer on the team "Chatdeck" (team id chatdeck)`, source: 'default' })
+const vrow = (t: string, effort: string, confidence: number, extra: object = {}) => ({ t, text: 'x', source: 'jev', effort, score: 1, confidence, ...extra })
+
+test('calibration: the member comes from the team brief; board history gives attempts and rework', async () => {
+  expect(memberOf([vrow('2026-12-01T09:00:00Z', 'low', 1), brief('ann')])).toBe('ann')
+  expect(memberOf([vrow('2026-12-01T09:00:00Z', 'low', 1)])).toBe(undefined)
+  const spans = taskSpans(BOARD)
+  const by = (id: string) => spans.filter((s: { task: string }) => s.task === id)
+  expect(by('T1').map((s: { reworked: boolean }) => s.reworked)).toEqual([false])
+  expect(by('T2').length).toBe(2)
+  expect(by('T2').every((s: { reworked: boolean }) => s.reworked)).toBe(true)
+  expect(by('T3')[0].reworked).toBe(true)
+  expect(by('T4')[0].to).toBe(Infinity)
+})
+
+test('calibration: a verdict joins the one task its member held at that moment; the rest are counted, not guessed', async () => {
+  const sessions = [
+    { id: 'a', member: 'ann', rows: [brief('ann'), vrow('2026-12-01T10:30:00Z', 'low', 0.9), vrow('2026-12-02T10:30:00Z', 'high', 0.8), vrow('2026-12-01T20:00:00Z', 'low', 0.9), { t: '2026-12-01T10:40:00Z', source: 'inherited', effort: 'low' }] },
+    { id: 'b', member: undefined, rows: [vrow('2026-12-01T10:30:00Z', 'low', 0.9)] },
+  ]
+  const j = joinVerdicts(sessions, taskSpans(BOARD))
+  expect(j.rows.map((r: { task: string; reworked: boolean }) => [r.task, r.reworked])).toEqual([['T1', false], ['T2', true]])
+  expect(j.noTask).toBe(1) // 20:00 on Dec 1: ann held nothing
+  expect(j.noMember).toBe(1)
+})
+
+test('calibration: the held-out part is the newest by date, and a rate counts each task once', async () => {
+  const rows = [5, 1, 3, 2, 4, 6, 8, 7, 10, 9].map(d => ({ at: d, task: 'T' + d, reworked: false }))
+  const { train, test: held } = splitByDate(rows, 0.3)
+  expect(train.map((r: { at: number }) => r.at)).toEqual([1, 2, 3, 4, 5, 6, 7])
+  expect(held.map((r: { at: number }) => r.at)).toEqual([8, 9, 10])
+  expect(rate([{ task: 'T1', reworked: true }, { task: 'T1', reworked: true }, { task: 'T2', reworked: false }])).toMatchObject({ rows: 3, tasks: 2, reworked: 1, rate: 0.5 })
+})
+
+test('calibration: a threshold is only called with enough tasks in both parts, and the parts must agree', async () => {
+  const g = (tasks: number, reworked: number) => ({ rows: tasks, tasks, reworked, rate: tasks ? reworked / tasks : undefined })
+  const part = (acc: ReturnType<typeof g>, abs: ReturnType<typeof g>) => ({ accepted: acc, abstained: abs })
+  expect(judge({ train: part(g(20, 2), g(3, 1)), 'held-out': part(g(20, 2), g(20, 6)) }, 15).call).toBe('not enough data')
+  expect(judge({ train: part(g(20, 2), g(20, 8)), 'held-out': part(g(20, 2), g(20, 6)) }, 15).call).toBe('looks right')
+  expect(judge({ train: part(g(20, 8), g(20, 2)), 'held-out': part(g(20, 6), g(20, 2)) }, 15).call).toBe('looks too strict')
+  expect(judge({ train: part(g(20, 2), g(20, 8)), 'held-out': part(g(20, 6), g(20, 2)) }, 15).call).toBe('no evidence either way')
 })
