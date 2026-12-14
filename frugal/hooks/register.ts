@@ -161,7 +161,7 @@ let lastAnswer = ''
 const TEAM_BRIEF = /^You are (the lead of the team "|"[^"\n]+", an? [\w-]+ on the team ")/
 /** The note Chatdeck types when it brings a member back into its own conversation (Herdr restarted, or a reload):
  *  it only says "carry on", so it runs like a turn nobody typed. FYIs held for the member may come first. */
-const RESUME_NOTE = /^(?:\s*<team-fyi>[\s\S]*?<\/team-fyi>\s*)?(?:You were stopped and are resumed now|Herdr restarted|Chatdeck restarted|Your usage limit has reset)/
+const RESUME_NOTE = /^(?:\s*<team-fyi>[\s\S]*?<\/team-fyi>\s*)?(?:You were stopped and are resumed now|Herdr restarted|Chatdeck restarted|Your usage limit has reset|Your last turn ended on an API error)/
 /**
  * Why the turn is waking, read from the structured markers Chatdeck puts on what it types, never from loose text:
  * person (typed), member (a teammate's <team-message>), watchdog (<team-message from="watchdog">), system (the resume

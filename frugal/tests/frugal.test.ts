@@ -137,11 +137,12 @@ test('automatic team messages skip Jev: watchdog nudge, system message, held FYI
   await $.prompt.submit(typed('You were stopped and are resumed now, in your own conversation and your own worktree (/w). Look at "team task show".'))
   await $.prompt.submit(typed('Chatdeck restarted you in this same conversation to pick up updated plugins. Nothing else changed: carry on where you left off.'))
   await $.prompt.submit(typed('Your usage limit has reset. Carry on where you left off.'))
+  await $.prompt.submit(typed('Your last turn ended on an API error. Carry on where you left off.'))
   await $.prompt.submit(typed('<team-fyi>For your information, no reply needed:\n- from lead: thanks</team-fyi>'))
   await h.tick()
   expect(h.calls.jev).toBe(0)
   const rows = h.rows()
-  expect(rows.map(r => r.cause)).toEqual(['watchdog', 'watchdog', 'system', 'system', 'system', 'system'])
+  expect(rows.map(r => r.cause)).toEqual(['watchdog', 'watchdog', 'system', 'system', 'system', 'system', 'system'])
   expect(rows.every(r => r.note === 'skipped: automatic' && r.jevMs === undefined && r.jevTokens === undefined)).toBe(true)
 })
 
