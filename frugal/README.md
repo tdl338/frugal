@@ -34,3 +34,7 @@ Set `TYPESAFE_API_KEY` in your environment (or in `.claude/settings.json` under 
 - `/frugal off` and `/frugal on` pause and resume the mod.
 - Thresholds, timeout, fallback models, the untyped-turn ceiling, the trim size and the trimmed tools are in `/config`.
 - Saved full outputs are never deleted automatically; clear `~/.claude/frugal/output/` when you like.
+
+## Calibration report
+
+`node bin/calibrate.mjs [--status <dir>] [--team <dir>] [--holdout 0.3] [--min-tasks 15] [--json]` compares verdicts with how Chatdeck team tasks turned out (rework per effort level, accepted versus abstained verdicts at each confidence and probability cut, older part versus held-out newer part). It is read-only and changes no setting. With few tasks it says "not enough data". Its test: `node --test tests/calibrate.cli.mjs`.

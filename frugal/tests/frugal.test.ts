@@ -650,3 +650,59 @@ test('every compaction saves a handoff file and tells the summary what to keep',
   expect(handoff![1]).toContain('Use pnpm, never npm. Fix the login bug.')
   expect(handoff![1]).toContain('https://github.com/me/app/pull/12')
 })
+
+// ---- Calibration report (bin/calibrate.mjs): offline, read-only ----
+
+import { memberOf, taskSpans, joinVerdicts, splitByDate, rate, judge, report } from '../bin/calibrate-core.mjs'
+
+const H = (t: string, by: string, what: string) => ({ t, by, what })
+const BOARD = [
+  { id: 'T1', history: [H('2026-12-01T10:00:00Z', 'lead', 'added'), H('2026-12-01T10:05:00Z', 'ann', 'taken'), H('2026-12-01T11:00:00Z', 'ann', 'done: ok')] },
+  // done, then taken again: sent back
+  { id: 'T2', history: [H('2026-12-02T10:05:00Z', 'ann', 'taken'), H('2026-12-02T11:00:00Z', 'ann', 'done: first try'), H('2026-12-02T12:00:00Z', 'lead', 'moved to doing'), H('2026-12-02T12:05:00Z', 'ann', 'taken'), H('2026-12-02T13:00:00Z', 'ann', 'done: second try')] },
+  // marked installed by mistake: reworked
+  { id: 'T3', history: [H('2026-12-03T10:05:00Z', 'bob', 'taken'), H('2026-12-03T11:00:00Z', 'bob', 'done: x'), H('2026-12-03T12:00:00Z', 'lead', 'was marked installed by mistake: removed again')] },
+  { id: 'T4', history: [H('2026-12-04T10:05:00Z', 'bob', 'taken')] },
+]
+const brief = (name: string) => ({ t: '2026-12-01T09:00:00Z', text: `You are "${name}", an implementer on the team "Chatdeck" (team id chatdeck)`, source: 'default' })
+const vrow = (t: string, effort: string, confidence: number, extra: object = {}) => ({ t, text: 'x', source: 'jev', effort, score: 1, confidence, ...extra })
+
+test('calibration: the member comes from the team brief; board history gives attempts and rework', async () => {
+  expect(memberOf([vrow('2026-12-01T09:00:00Z', 'low', 1), brief('ann')])).toBe('ann')
+  expect(memberOf([vrow('2026-12-01T09:00:00Z', 'low', 1)])).toBe(undefined)
+  const spans = taskSpans(BOARD)
+  const by = (id: string) => spans.filter((s: { task: string }) => s.task === id)
+  expect(by('T1').map((s: { reworked: boolean }) => s.reworked)).toEqual([false])
+  expect(by('T2').length).toBe(2)
+  expect(by('T2').every((s: { reworked: boolean }) => s.reworked)).toBe(true)
+  expect(by('T3')[0].reworked).toBe(true)
+  expect(by('T4')[0].to).toBe(Infinity)
+})
+
+test('calibration: a verdict joins the one task its member held at that moment; the rest are counted, not guessed', async () => {
+  const sessions = [
+    { id: 'a', member: 'ann', rows: [brief('ann'), vrow('2026-12-01T10:30:00Z', 'low', 0.9), vrow('2026-12-02T10:30:00Z', 'high', 0.8), vrow('2026-12-01T20:00:00Z', 'low', 0.9), { t: '2026-12-01T10:40:00Z', source: 'inherited', effort: 'low' }] },
+    { id: 'b', member: undefined, rows: [vrow('2026-12-01T10:30:00Z', 'low', 0.9)] },
+  ]
+  const j = joinVerdicts(sessions, taskSpans(BOARD))
+  expect(j.rows.map((r: { task: string; reworked: boolean }) => [r.task, r.reworked])).toEqual([['T1', false], ['T2', true]])
+  expect(j.noTask).toBe(1) // 20:00 on Dec 1: ann held nothing
+  expect(j.noMember).toBe(1)
+})
+
+test('calibration: the held-out part is the newest by date, and a rate counts each task once', async () => {
+  const rows = [5, 1, 3, 2, 4, 6, 8, 7, 10, 9].map(d => ({ at: d, task: 'T' + d, reworked: false }))
+  const { train, test: held } = splitByDate(rows, 0.3)
+  expect(train.map((r: { at: number }) => r.at)).toEqual([1, 2, 3, 4, 5, 6, 7])
+  expect(held.map((r: { at: number }) => r.at)).toEqual([8, 9, 10])
+  expect(rate([{ task: 'T1', reworked: true }, { task: 'T1', reworked: true }, { task: 'T2', reworked: false }])).toMatchObject({ rows: 3, tasks: 2, reworked: 1, rate: 0.5 })
+})
+
+test('calibration: a threshold is only called with enough tasks in both parts, and the parts must agree', async () => {
+  const g = (tasks: number, reworked: number) => ({ rows: tasks, tasks, reworked, rate: tasks ? reworked / tasks : undefined })
+  const part = (acc: ReturnType<typeof g>, abs: ReturnType<typeof g>) => ({ accepted: acc, abstained: abs })
+  expect(judge({ train: part(g(20, 2), g(3, 1)), 'held-out': part(g(20, 2), g(20, 6)) }, 15).call).toBe('not enough data')
+  expect(judge({ train: part(g(20, 2), g(20, 8)), 'held-out': part(g(20, 2), g(20, 6)) }, 15).call).toBe('looks right')
+  expect(judge({ train: part(g(20, 8), g(20, 2)), 'held-out': part(g(20, 6), g(20, 2)) }, 15).call).toBe('looks too strict')
+  expect(judge({ train: part(g(20, 2), g(20, 8)), 'held-out': part(g(20, 6), g(20, 2)) }, 15).call).toBe('no evidence either way')
+})

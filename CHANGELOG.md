@@ -4,6 +4,7 @@
 
 - **Automatic messages skip Jev.** A message Chatdeck sends on its own (a watchdog nudge, `<team-message from="system">`, held FYIs, the resume note) is recognised by its markup, not its wording, and runs at the last prompt's effort under the untyped-turn ceiling with no Jev call. It is logged as `skipped: automatic`, and it leaves the status line's verdict and the "ok" inheritance alone. A teammate's `<team-message>` still goes to Jev.
 - **Richer verdict log.** Each row in `<session>.verdicts.jsonl` gains `cause` (`person`, `member`, `watchdog`, `system`) and, when Jev was called, `jevTokens` and `jevMs` (a timeout or error keeps `jevMs`). That is enough to compare what each verdict cost against what it saved, and to check verdicts against outcomes later.
+- **Calibration report.** `node frugal/bin/calibrate.mjs` joins the verdict logs of Chatdeck team members with the team board (a task taken again after it was done, or marked installed by mistake, counts as rework), splits by date into older and held-out newer verdicts, and says whether `minScoreConfidence` 0.5 and the 0.6 probability floor look right, or that there is not enough data. It only prints.
 
 ## 0.5.3
 
